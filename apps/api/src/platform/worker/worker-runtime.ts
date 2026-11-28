@@ -19,6 +19,9 @@ import {
   runWithGrants,
 } from '../../modules/iam/public/index.js';
 
+/** The B1 hold expiry and inventory reconciliation identity (cell machine identity). */
+const RECONCILIATION_INTERVAL_MS = 15 * 60_000;
+export const INVENTORY_JOBS = definePlatformIdentity('inventory.jobs', []);
 /** The P5 retention job identity (cell machine identity). */
 export const DOCUMENT_RETENTION = definePlatformIdentity('documents.retention', []);
 /**
@@ -109,6 +112,8 @@ export class WorkerRuntime {
     registerPlatformSubscriptions(this.services);
   }
 
+  private nextReconciliation = 0;
+
   /** One deterministic pass of every background duty (tests and the loop use it). */
   async tick(): Promise<{ relayed: number; handled: number; steps: number; scheduled: number }> {
     const relayed = (await this.relay.relayBatch()) + (await this.relay.replayBatch());
@@ -117,6 +122,11 @@ export class WorkerRuntime {
       handled += (await this.consumers.poll(subscription)).length;
     const scheduled = await this.workflowRunner.runDueScheduledTasks();
     const steps = await this.workflowRunner.runDueInstances();
+    await this.runHoldExpiry();
+    if (Date.now() >= this.nextReconciliation) {
+      this.nextReconciliation = Date.now() + RECONCILIATION_INTERVAL_MS;
+      await this.runInventoryReconciliation();
+    }
     await this.runDocumentRetention();
     await this.runDataExports();
     await this.runDataExportExpiry();
@@ -202,6 +212,75 @@ export class WorkerRuntime {
       { kind: 'machine' },
     );
     return runWithContext(context, () => runWithGrants(grants, work));
+  }
+
+  /**
+   * B1 hold expiry (§6.1): the relay lists holds past expires_at across tenants; each is expired in
+   * its own tenant transaction by the same conditional update a commit races against, so exactly
+   * one of commit and expiry wins.
+   */
+  async runHoldExpiry(limit = 200): Promise<number> {
+    const due = await this.relayPool.query<{ id: string; organization_id: string }>(
+      "SELECT id, organization_id FROM app.inv_hold WHERE status = 'held' AND expires_at <= now() ORDER BY expires_at LIMIT $1",
+      [limit],
+    );
+    let expired = 0;
+    for (const hold of due.rows) {
+      try {
+        if (
+          await this.asInventoryJob(hold.organization_id, () => this.services.holds.expire(hold.id))
+        )
+          expired += 1;
+      } catch (error) {
+        this.services.metrics.increment('hos_inventory_hold_expiry_failures_total', {});
+        this.services.logger.error('hold_expiry_failed', errorFields(error));
+      }
+    }
+    if (expired > 0)
+      this.services.metrics.increment('hos_inventory_holds_expired_total', {}, expired);
+    return expired;
+  }
+
+  /**
+   * B1 reconciliation (SPEC_B1 §8): recorded nightly counters against active holds, per property.
+   * Mismatches raise a metric and an error log and are never corrected silently (§6.1).
+   */
+  async runInventoryReconciliation(): Promise<number> {
+    const properties = await this.relayPool.query<{ organization_id: string; property_id: string }>(
+      "SELECT DISTINCT organization_id, property_id FROM app.inv_hold WHERE status IN ('held', 'committed') LIMIT 10000",
+    );
+    const fromDate = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    let mismatches = 0;
+    for (const p of properties.rows) {
+      try {
+        const found = await this.asInventoryJob(p.organization_id, () =>
+          this.services.holds.reconcile(p.property_id, fromDate),
+        );
+        mismatches += found.length;
+        if (found.length > 0)
+          this.services.logger.error('inventory_reconciliation_mismatch', { count: found.length });
+      } catch (error) {
+        this.services.metrics.increment('hos_inventory_reconciliation_failures_total', {});
+        this.services.logger.error('inventory_reconciliation_failed', errorFields(error));
+      }
+    }
+    this.services.metrics.set('hos_inventory_reconciliation_mismatches', {}, mismatches);
+    return mismatches;
+  }
+
+  private asInventoryJob<T>(organizationId: string, work: () => Promise<T>): Promise<T> {
+    const context = createRequestContext({
+      entryPoint: 'scheduled_task',
+      actor: { id: INVENTORY_JOBS.id, realm: 'machine', kind: 'service_identity' },
+      organizationId,
+      properties: { kind: 'all_in_organization' },
+    });
+    return runWithContext(context, () =>
+      runWithGrants(
+        new PrincipalGrants(organizationId, INVENTORY_JOBS.id, [], { kind: 'machine' }),
+        work,
+      ),
+    );
   }
 
   async runDocumentRetention(limit = 100): Promise<number> {

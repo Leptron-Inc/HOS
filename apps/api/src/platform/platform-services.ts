@@ -31,6 +31,7 @@ import { TenancyService } from '../modules/tenancy/public/index.js';
 import { WorkflowService } from '../modules/workflow/public/index.js';
 import { defineSubscription, type Subscription } from '../kernel/outbox/subscriptions.js';
 import { ConfigurationService } from '../modules/configuration/public/index.js';
+import { HoldService, InventoryService } from '../modules/inventory/public/index.js';
 import {
   CONFIGURATION_MANIFEST,
   type ConfigurationTables,
@@ -99,6 +100,8 @@ export class PlatformServices {
   readonly outboundHttp = new OutboundHttp();
   readonly integration: IntegrationService;
   readonly documents: DocumentService;
+  readonly inventory: InventoryService;
+  readonly holds: HoldService;
   private readonly extraPools: pg.Pool[] = [];
 
   constructor(
@@ -264,6 +267,8 @@ export class PlatformServices {
       this.configuration,
       storage.documentMaxBytes,
     );
+    this.inventory = new InventoryService(this.tenantDb, this.idempotency);
+    this.holds = new HoldService(this.tenantDb, this.configuration);
   }
 
   /** The provisioning identity holds exactly the provisioning permission, organization-wide (CX-15). */

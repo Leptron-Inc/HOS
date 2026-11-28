@@ -24,6 +24,7 @@ import { SecurityLogController } from './platform/http/controllers/security-log.
 import { IntegrationController } from './platform/http/controllers/integration.controller.js';
 import { WebhookController } from './platform/http/controllers/webhook.controller.js';
 import { DocumentsController } from './platform/http/controllers/documents.controller.js';
+import { InventoryController } from './platform/http/controllers/inventory.controller.js';
 import { ProblemFilter } from './platform/http/problem.filter.js';
 import { RequestPipelineInterceptor } from './platform/http/request-pipeline.interceptor.js';
 import { RouteScopeCheck } from './platform/http/route-scope.check.js';
@@ -69,6 +70,7 @@ export class AppModule {
         IntegrationController,
         WebhookController,
         DocumentsController,
+        InventoryController,
       ],
       providers: [
         { provide: PlatformServices, useValue: services },
