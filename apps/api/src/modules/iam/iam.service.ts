@@ -36,7 +36,12 @@ import {
   UserSessionsRevoked,
   UserStatusChanged,
 } from './public/events.js';
-import { isAssignablePermission, permissionCatalogue } from './public/permissions.js';
+import {
+  effectiveRolePermissions,
+  isAssignablePermission,
+  ORGANIZATION_ADMINISTRATOR_ROLE,
+  permissionCatalogue,
+} from './public/permissions.js';
 
 type Tx = TenantTx<IamTables>;
 type UserRow = Selectable<IamTables['app.iam_user']>;
@@ -46,7 +51,7 @@ const INVITATION_ISSUER = 'urn:hos:invitation';
 /** Erased principals keep their ID (audit references resolve, E-37) but no identity-provider link. */
 const ERASED_ISSUER = 'urn:hos:erased';
 const SYSTEM_ROLE_NAMESPACE = '2a6b9c8d-7e1f-4a3b-9c5d-6e7f8a9b0c1d';
-export const ORGANIZATION_ADMINISTRATOR = 'organization_administrator';
+export const ORGANIZATION_ADMINISTRATOR = ORGANIZATION_ADMINISTRATOR_ROLE;
 
 export interface UserView {
   readonly id: string;
@@ -649,7 +654,7 @@ export class IamService {
         id: r.id,
         code: r.code,
         name: r.name,
-        permissions: r.permissions,
+        permissions: effectiveRolePermissions(r),
         is_system: r.is_system,
         status: r.status,
         version: r.version,

@@ -401,3 +401,40 @@ describe('Holds: the §6.1 state machine under concurrency', () => {
     ]);
   });
 });
+
+describe('Organizations provisioned before a module existed', () => {
+  it('the system administrator role covers permissions added later (stored list is stale)', async () => {
+    // Simulate an organization provisioned before B1: its stored administrator role lacks B1.
+    // (A data fix for the test only, without triggers, so no unaudited history row is left behind.)
+    const client = await admin.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL session_replication_role = replica');
+      await client.query(
+        "UPDATE app.iam_role SET permissions = ARRAY(SELECT p FROM unnest(permissions) p WHERE p NOT LIKE 'inventory:%') WHERE organization_id = $1 AND code = 'organization_administrator'",
+        [orgB],
+      );
+      await client.query('COMMIT');
+    } finally {
+      client.release();
+    }
+    const stored = await admin.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM app.iam_role r, unnest(r.permissions) p WHERE r.organization_id = $1 AND p LIKE 'inventory:%'",
+      [orgB],
+    );
+    expect(stored.rows[0]?.n).toBe(0);
+    const created = await call(h, 'POST', `${base(orgB, B1)}/room-types`, {
+      token: adminB,
+      body: { code: 'LATE', name: 'Added later', max_occupancy: 2 },
+    });
+    expect(created.status).toBe(201);
+    const roles = await call<{ data: { code: string; permissions: string[] }[] }>(
+      h,
+      'GET',
+      `/v1/organizations/${orgB}/roles`,
+      { token: adminB },
+    );
+    const administrator = roles.body.data.find((r) => r.code === 'organization_administrator');
+    expect(administrator?.permissions).toContain('inventory:room:write');
+  });
+});

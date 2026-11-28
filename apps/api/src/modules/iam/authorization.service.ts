@@ -5,6 +5,7 @@ import {
   type TenantDatabase,
 } from '../../kernel/public.js';
 import { IAM_MANIFEST } from './iam.manifest.js';
+import { effectiveRolePermissions } from './public/permissions.js';
 import type { IamTables } from './iam.tables.js';
 import {
   platformIdentity,
@@ -89,7 +90,13 @@ export class AuthorizationService implements InvalidationHandler {
       IamTables,
       | {
           principal: PrincipalState;
-          rows: { permissions: string[]; property: string | null; department: string | null }[];
+          rows: {
+            permissions: string[];
+            code: string;
+            is_system: boolean;
+            property: string | null;
+            department: string | null;
+          }[];
         }
       | undefined
     >(evaluationContext, IAM_MANIFEST, async (tx) => {
@@ -107,6 +114,8 @@ export class AuthorizationService implements InvalidationHandler {
         )
         .select([
           'r.permissions as permissions',
+          'r.code as code',
+          'r.is_system as is_system',
           'a.scope_property_id as property',
           'a.scope_department_id as department',
         ])
@@ -139,7 +148,7 @@ export class AuthorizationService implements InvalidationHandler {
     const grants: Grant[] = loaded.rows
       .filter((row) => row.department === null || active.has(row.department))
       .map((row) => ({
-        permissions: new Set(row.permissions),
+        permissions: new Set(effectiveRolePermissions(row)),
         propertyId: row.property,
         departmentId: row.department,
       }));
