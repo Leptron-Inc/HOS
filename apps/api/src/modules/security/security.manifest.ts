@@ -66,7 +66,7 @@ export interface SecurityTables {
     id: string;
     organization_id: string;
     request_type: 'access' | 'erasure';
-    subject_type: 'user';
+    subject_type: 'user' | 'guest';
     subject_id: string;
     status: 'received' | 'approved' | 'processing' | 'completed' | 'rejected' | 'failed';
     required_modules: string[];

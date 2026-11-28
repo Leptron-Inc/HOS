@@ -53,6 +53,7 @@ export const CONSUMER_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'workflow.triggers': ['workflow:instance:start'],
   'configuration.property_provisioned': ['config:property:change'],
   'iam.data_request_erasure': ['iam:user:manage'],
+  'crm.data_request_erasure': ['crm:guest:write'],
   'security.data_request_completion': ['compliance:data_request:process'],
 };
 

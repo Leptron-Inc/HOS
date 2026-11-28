@@ -138,7 +138,7 @@ export class SecurityService {
   }
 
   async createDataRequest(
-    input: { requestType: 'access' | 'erasure'; subjectType: 'user'; subjectId: string },
+    input: { requestType: 'access' | 'erasure'; subjectType: 'user' | 'guest'; subjectId: string },
     request: IdempotentRequest,
   ): Promise<WriteResult> {
     requirePermission('compliance:data_request:process');

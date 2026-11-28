@@ -8,7 +8,7 @@ import { TenantRoute } from '../route-scope.js';
 
 const DataRequest = z.strictObject({
   request_type: z.enum(['access', 'erasure']),
-  subject_type: z.enum(['user']),
+  subject_type: z.enum(['user', 'guest']),
   subject_id: uuid(),
 });
 

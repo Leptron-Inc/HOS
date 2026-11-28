@@ -32,6 +32,8 @@ import { WorkflowService } from '../modules/workflow/public/index.js';
 import { defineSubscription, type Subscription } from '../kernel/outbox/subscriptions.js';
 import { ConfigurationService } from '../modules/configuration/public/index.js';
 import { HoldService, InventoryService } from '../modules/inventory/public/index.js';
+import { GuestService } from '../modules/crm/public/index.js';
+import { CRM_MANIFEST, type CrmTables } from '../modules/crm/crm.manifest.js';
 import {
   CONFIGURATION_MANIFEST,
   type ConfigurationTables,
@@ -102,6 +104,7 @@ export class PlatformServices {
   readonly documents: DocumentService;
   readonly inventory: InventoryService;
   readonly holds: HoldService;
+  readonly guests: GuestService;
   private readonly extraPools: pg.Pool[] = [];
 
   constructor(
@@ -257,6 +260,11 @@ export class PlatformServices {
           subjectTypes: ['user'],
           exportPage: (_type, subjectId, cursor) => this.iam.exportUserPage(subjectId, cursor),
         },
+        {
+          module: 'crm',
+          subjectTypes: ['guest'],
+          exportPage: (_type, subjectId) => this.guests.exportGuestPage(subjectId),
+        },
       ],
       storage.dataExport,
     );
@@ -269,6 +277,7 @@ export class PlatformServices {
     );
     this.inventory = new InventoryService(this.tenantDb, this.idempotency);
     this.holds = new HoldService(this.tenantDb, this.configuration);
+    this.guests = new GuestService(this.tenantDb, this.idempotency, this.configuration);
   }
 
   /** The provisioning identity holds exactly the provisioning permission, organization-wide (CX-15). */
@@ -329,6 +338,23 @@ export class PlatformServices {
           // Access requests need an export path that does not exist yet; they stay 'received'.
           if (payload.request_type === 'erasure' && payload.subject_type === 'user') {
             await this.iam.eraseUserForRequest(tx, payload.request_id, payload.subject_id);
+          }
+        },
+      }),
+      defineSubscription<CrmTables>({
+        name: 'crm.data_request_erasure',
+        manifest: CRM_MANIFEST,
+        events: [DataRequestReceived],
+        permissions: ['crm:guest:write'],
+        handle: async (envelope, tx) => {
+          const payload = envelope.payload as {
+            request_id: string;
+            request_type: string;
+            subject_type: string;
+            subject_id: string;
+          };
+          if (payload.request_type === 'erasure' && payload.subject_type === 'guest') {
+            await this.guests.eraseGuestForRequest(tx, payload.request_id, payload.subject_id);
           }
         },
       }),

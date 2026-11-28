@@ -34,7 +34,7 @@ export const DataRequestReceived = defineEvent({
   schema: z.strictObject({
     request_id: id,
     request_type: z.enum(['access', 'erasure']),
-    subject_type: z.enum(['user']),
+    subject_type: z.enum(['user', 'guest']),
     subject_id: id,
   }),
 });
