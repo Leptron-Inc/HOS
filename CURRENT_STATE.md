@@ -1,10 +1,10 @@
 # HOS Current State
 
-**Last updated:** 2026-11-27 (Phase 1 Platform Foundation P1–P8 implemented and verified locally; not committed)
+**Last updated:** 2026-11-29 (Phase 1 engineering scope complete and verified locally; contracts and plans drafted for approval; external gates open; working tree uncommitted, awaiting review)
 **Update this file** at the end of every task that changes decisions, the repository state or the milestone status.
 
 ## Repository state
-- **Contents:** approved documentation, plus (uncommitted) the engineering monorepo (`apps/api`, `apps/web`, `packages/shared`, `packages/config`, CI workflow) and the Phase 1 Platform Foundation in `apps/api`: bootstrap and migrations (`apps/api/db`), the kernel (`src/kernel`), modules P1–P8 (`src/modules`) and the trusted entry points (`src/platform`: HTTP API, worker, webhooks, operations). No hotel business modules, no Control Plane, no infrastructure.
+- **Contents:** approved documentation, plus (uncommitted) the engineering monorepo (`apps/api`, `apps/web`, `packages/shared`, `packages/config`, CI workflow) and the Phase 1 Platform Foundation in `apps/api`: bootstrap and migrations (`apps/api/db`), the kernel (`src/kernel`), modules P1–P8 (`src/modules`) and the trusted entry points (`src/platform`: HTTP API, worker, webhooks, operations). Also uncommitted: a minimal local Control Plane (`apps/control-plane`, `apps/control-plane-web`) provisioning organizations and properties into the cell, a hotel web workspace, and local tooling (`tools/local`, `tools/dev-identity`); see [tools/local/README.md](tools/local/README.md). No hotel business modules, no infrastructure.
 - **Governance:**
   - [PROJECT_RULES.md](PROJECT_RULES.md)
   - [CLAUDE.md](CLAUDE.md)
@@ -17,8 +17,8 @@
 - **Module map (APPROVED 2026-11-26):** [docs/architecture/HOS_MODULE_MAP.md](docs/architecture/HOS_MODULE_MAP.md)
 - **Tenancy and data conventions specification (APPROVED IMPLEMENTATION BASELINE, revision 2.1, 2026-11-26):** [docs/architecture/TENANCY_AND_DATA_CONVENTIONS.md](docs/architecture/TENANCY_AND_DATA_CONVENTIONS.md)
 - **Validation harness for that specification:** [docs/architecture/validation/tenancy-2.1-sql-harness/](docs/architecture/validation/tenancy-2.1-sql-harness/README.md)
-- **Remote:** https://github.com/Leptron-Inc/HOS (branch `main`, at `0ed3d46`: the approved engineering baseline, pushed 2026-11-26).
-- **Not yet on the remote (nothing staged):** the Milestone 1 step 1 monorepo files, and edits to `CURRENT_STATE.md` and `README.md`. Committing and pushing need explicit authorization.
+- **Remote:** https://github.com/Leptron-Inc/HOS (branch `main`, at `1b10743`: the Phase 1 P1–P8 checkpoint, pushed 2026-11-27).
+- **Not yet on the remote (nothing staged):** the Phase 1 closure changes (items A–H, see [PHASE1_CLOSURE_REPORT.md](PHASE1_CLOSURE_REPORT.md)). Committing and pushing need explicit authorization.
 
 ## Approved decisions
 | Range | Subject |
@@ -53,7 +53,7 @@ The founder then approved the **tenancy and data conventions specification, revi
 | | "Recommended" items in TECHNICAL_ARCHITECTURE.md, until a specification or the founder confirms them |
 
 ## Open decisions
-- **Identity provider.** AWS Cognito is under evaluation: quotas, regional availability, authentication features and exit strategy.
+- **Identity provider.** AWS Cognito is under evaluation: quotas, regional availability, authentication features and exit strategy. Documentation-based evaluation against the HOS contract (2026-11-29, draft): [docs/drafts/IDENTITY_PROVIDER_COGNITO_EVALUATION.md](docs/drafts/IDENTITY_PROVIDER_COGNITO_EVALUATION.md).
 - **Initial production region** (U-012, U-020).
 - **Availability, recovery and capacity targets** (U-021).
 - **OTA connectivity and payment gateways**, pending customer and market research.
@@ -71,7 +71,7 @@ The founder then approved the **tenancy and data conventions specification, revi
 - CI must stay within the GitHub Actions free allowance unless spending is approved.
 
 ## Current engineering milestone
-**Milestone 1, Platform Foundation:** **in progress.** Step 1 (monorepo, boundary rules, CI) and the Phase 1 implementation of P1–P8 are implemented and verified locally, awaiting founder review; nothing is committed, and the CI workflow has not yet run on GitHub. Technical architecture §15 steps 7–9 (Control Plane provisioning client, OpenTofu, AWS environment) are not started. The Tier 0 build order is in [HOS_MODULE_MAP.md §7.1](docs/architecture/HOS_MODULE_MAP.md#71-tier-0-bootstrap-sequence).
+**Milestone 1, Platform Foundation:** **in progress.** Step 1 (monorepo, boundary rules, CI) and the Phase 1 implementation of P1–P8 are implemented and verified locally, awaiting founder review; nothing is committed, and the CI workflow has not yet run on GitHub. Technical architecture §15 step 7 (Control Plane provisioning client) exists as a local, provisional implementation (`apps/control-plane`, contract draft CX-16); steps 8–9 (OpenTofu, AWS environment) are not started. The Tier 0 build order is in [HOS_MODULE_MAP.md §7.1](docs/architecture/HOS_MODULE_MAP.md#71-tier-0-bootstrap-sequence).
 - **Plan:** [TECHNICAL_ARCHITECTURE.md §15](docs/architecture/TECHNICAL_ARCHITECTURE.md#15-proposed-first-milestone-platform-foundation-not-started).
 - **Steps 1–8** need no AWS resources.
 - **Step 9** needs founder approval of AWS spending.
@@ -103,9 +103,52 @@ The founder's Phase 1 mandate authorized implementing P1–P8. Implemented in `a
 - Dependencies added: `jose` 6.2.18, `zod` 4.6.7, `@types/express` 5.0.6 (all MIT).
 - Migrations are forward-only (approved rule G-01); recovery is a forward fix (G-10). The mandate's "reversible where possible" is met only through N-1 code compatibility.
 
-**Not implemented or not verified (needs approvals or AWS, D-025):** AWS SQS, Secrets Manager, S3 and KMS adapters (interfaces only); identity provider integration (D-021 open); OpenTelemetry export; E-46 items 1–3 (break-glass access, log export, CloudTrail); Amazon RDS behaviour; access-request fulfilment (requests are recorded, not exported); multi-instance cache invalidation (relies on short TTLs); MFA enforcement for privileged roles (the token claim is read, not enforced); an API for the security log full-fidelity mode (its operators exist only in the Control Plane); an independent security review; CI on GitHub; the Control Plane (out of scope).
+**Phase 1 closure (2026-11-27, working tree, uncommitted).** Details, evidence and reproduction: [PHASE1_CLOSURE_REPORT.md](PHASE1_CLOSURE_REPORT.md); AWS configuration and IAM: [apps/api/AWS_ADAPTERS.md](apps/api/AWS_ADAPTERS.md).
 
-**Phase 1 status: INCOMPLETE** (founder checkpoint 2026-11-27). The items above remain open; Phase 1 is not to be marked complete until they are resolved or explicitly deferred by the founder.
+| Item | Status |
+|---|---|
+| A. MFA for privileged operations (API and background work) | Implemented and verified locally; real MFA depends on the identity provider issuing `amr`/`acr` and `auth_time` (D-021 open) |
+| B. Access-request review, fulfilment and secure export | Implemented and verified locally (local encrypted storage) |
+| C. Cross-instance permission and configuration invalidation | Implemented and verified locally with two independent instances |
+| D. Security-log operations interface (reads, verification, durable full-fidelity rules) | Implemented and verified locally; grant contract provisional (CX-16 not written) |
+| E. S3 + KMS document storage | Implemented; tested against a local test double only; externally unverified |
+| F. SQS FIFO queue adapter | Implemented; tested against a local test double (including the real outbox and consumers); externally unverified |
+| G. Secrets Manager secret store | Implemented; tested against a local test double only; externally unverified |
+| H. CloudWatch log export, OTLP trace export | Implemented; tested against local doubles only; externally unverified |
+
+**Verified locally, on both Windows and Linux** (Docker, PostgreSQL 18.7): format, lint, typecheck, build, module boundaries, migration lint (18 migrations), 77 unit and 141 integration tests. On Linux also a production-mode process smoke test.
+
+**Still open (external gates, not complete):** Amazon RDS behaviour; CloudTrail, break-glass access and the remaining E-46 items 1–3; real AWS testing of E–H (no resources created, D-025); the identity provider decision (D-021); the Control Plane–cell contract (security-operations grant format); an independent security review; CI on GitHub for these changes.
+
+**Final closure pass (2026-11-28).** A re-check of the Phase 1 mandate's P1–P8 lists and the module map found two remaining in-scope gaps, now fixed:
+- **P2 machine realm was untested.** Added an end-to-end test: a service identity acts only through its assigned roles, within its property and organization; a staff token with the same subject is a different principal; one registered against a staff issuer is refused (`realm_mismatch`); deactivation revokes it at once; every refusal is in the security log.
+- **P6 export loss was invisible.** CloudWatch log and OTLP trace export counters (buffered, sent, dropped, failed batches) are now exposed on the metrics endpoint through a registry collector (`kernel/observability/metrics.ts`, `platform/platform-services.ts`); confirmed on a running API.
+
+- **Security fix (internal review, 2026-11-29):** an authentication time in the future (beyond 60 s of clock skew) no longer counts as fresh MFA, in the cell (`modules/iam/public/mfa-policy.ts`) and the Control Plane (`apps/control-plane/src/http/operator-auth.guard.ts`). Low severity: the token must still be signed by a trusted issuer. Regression tests added to both.
+- **Provider-neutral claim checks (2026-11-29):** per-issuer `audienceClaim` (`aud` or `client_id`) and `requiredClaims` (for example `token_use: access`) in the cell's credential verifier and configuration, so providers whose access tokens name the client instead of an audience (Cognito) can be trusted without accepting ID tokens. 12 unit tests (`test/unit/credential-verifier-claims.test.ts`).
+- **Control Plane operator sign-in (2026-11-29):** the same claim checks (`CP_OPERATOR_AUDIENCE_CLAIM`, `CP_OPERATOR_REQUIRED_CLAIMS`), in a unit-tested `operator-token.ts` (4 tests). The Control Plane's database tests now run as `test:integration`, so CI runs them (they were skipped before).
+- **RDS facts verified (2026-11-29):** PostgreSQL 18 is generally available on RDS (18.1–18.7) with `pgaudit`; recorded in the AWS validation plan.
+- **Drafts awaiting founder approval (2026-11-29), in [docs/drafts/](docs/drafts/):** Cognito evaluation; CX-16 Control Plane–cell contract; Q-20 Control Plane audit contract; E-46 privileged-access controls specification; AWS validation plan with cost estimate and draft IAM policies; independent security review package. None is approved or binding.
+
+**Verified on Windows and Linux (2026-11-29), identical results:**
+
+| Check | Windows (PostgreSQL 18.4) | Linux (Docker `node:26-bookworm`, PostgreSQL 18.7, throwaway containers) |
+|---|---|---|
+| Format, lint, typecheck, build, module boundaries (229 modules), migration lint (18) | Pass | Pass (after a frozen-lockfile install) |
+| Unit | api 90/90, shared 14/14, web 14/14, control-plane-web 2/2 | Same |
+| Integration | api 142/142 (15 files), control-plane 5/5 | Same |
+
+The Control Plane → cell workflow also ran end to end against the running API, worker and both web apps (2026-11-28). The internal review is not an independent security review.
+
+**Not implemented, by decision:** items that need an unwritten specification or an open decision: a separate KMS key for sensitive document classes and presigned download URLs (P5 protection model, proposed); document templates and signatures (Q-17); regional templates and their publication (D-012, U-012 to U-020, Control Plane–cell contract); alert rules and incident records (CloudWatch, D-025); an integrity-violation event or security-log outcome (security and audit specification). Violations already raise `hos_integrity_violations_total` and an error log.
+
+**Outstanding gates:**
+- **Founder decision:** identity provider (D-021; MFA is enforced but inert until a provider issues `amr`/`auth_time`); approval of the CX-16, Q-20 and E-46 drafts (or explicit deferral of E-46 items 1–3); approval of the AWS validation plan (D-025 spend, account, region); authorization to commit and push.
+- **AWS approval (D-025):** Amazon RDS validation; real tests of S3/KMS, SQS FIFO, Secrets Manager, CloudWatch; Cognito end-to-end MFA test; CloudTrail, break-glass and protected database logs (E-46 items 1–3).
+- **Engineering, after those approvals:** identity-provider sign-in in both web apps and the Control Plane guard's `client_id`/`token_use` handling; E-46 chain-head export (L-6) and alert routing; GitHub CI on the final changes (needs a push).
+- **External review:** independent security review (package: [docs/drafts/SECURITY_REVIEW_PACKAGE.md](docs/drafts/SECURITY_REVIEW_PACKAGE.md)).
+
+**Phase 1 status: engineering scope complete and verified locally; NOT declared complete** until the external gates above close and the founder reviews it. It is not production-ready.
 
 ## Current deliverable
 **Milestone 1 step 1: engineering monorepo** (implemented 2026-11-27, not committed). The founder's step 1 instruction specified the stack: Node.js 26.13.1, pnpm 12.23.0, Turborepo 2.11.13, TypeScript 6.0.3, NestJS 12.6.2, React 19.3.1, Vite 8.3.8, Kysely 0.29.9, Vitest 5.1.1, dependency-cruiser 18.9.0, at the versions from the tooling validation report. Two dependencies were added because the task needed them: `@nestjs/platform-express` 12.6.2 (HTTP for the health endpoint) and Prettier 3.10.1 (formatting). Whether that instruction also approves the provisional §11 tools for the rest of the project is **not yet recorded** (see Next tasks).

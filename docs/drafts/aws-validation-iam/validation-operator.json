@@ -1,0 +1,90 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RequireMfa",
+      "Effect": "Deny",
+      "NotAction": ["iam:GetUser", "sts:GetSessionToken"],
+      "Resource": "*",
+      "Condition": { "BoolIfExists": { "aws:MultiFactorAuthPresent": "false" } }
+    },
+    {
+      "Sid": "ReadOnlyDiscovery",
+      "Effect": "Allow",
+      "Action": [
+        "rds:Describe*", "ec2:DescribeVpcs", "ec2:DescribeSubnets", "ec2:DescribeSecurityGroups",
+        "ec2:DescribeAvailabilityZones", "ec2:DescribeAccountAttributes", "kms:ListKeys", "kms:ListAliases",
+        "s3:ListAllMyBuckets", "sqs:ListQueues", "secretsmanager:ListSecrets", "logs:DescribeLogGroups",
+        "cognito-idp:ListUserPools", "tag:GetResources", "budgets:ViewBudget", "cloudtrail:DescribeTrails"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "CreateOnlyTagged",
+      "Effect": "Allow",
+      "Action": [
+        "rds:CreateDBInstance", "rds:CreateDBParameterGroup", "rds:CreateDBSubnetGroup", "rds:AddTagsToResource",
+        "ec2:CreateSecurityGroup", "ec2:CreateTags",
+        "kms:CreateKey", "kms:TagResource",
+        "sqs:CreateQueue", "sqs:TagQueue",
+        "secretsmanager:CreateSecret", "secretsmanager:TagResource",
+        "cognito-idp:CreateUserPool", "cognito-idp:TagResource"
+      ],
+      "Resource": "*",
+      "Condition": { "StringEquals": { "aws:RequestTag/project": "hos-validation" } }
+    },
+    {
+      "Sid": "ManageOnlyTagged",
+      "Effect": "Allow",
+      "Action": [
+        "rds:ModifyDBInstance", "rds:ModifyDBParameterGroup", "rds:DeleteDBInstance", "rds:DeleteDBParameterGroup",
+        "rds:DeleteDBSubnetGroup", "rds:RebootDBInstance",
+        "ec2:AuthorizeSecurityGroupIngress", "ec2:RevokeSecurityGroupIngress", "ec2:DeleteSecurityGroup",
+        "kms:CreateAlias", "kms:DeleteAlias", "kms:PutKeyPolicy", "kms:DescribeKey", "kms:ScheduleKeyDeletion",
+        "kms:EnableKeyRotation",
+        "sqs:SetQueueAttributes", "sqs:GetQueueAttributes", "sqs:DeleteQueue", "sqs:PurgeQueue",
+        "secretsmanager:DeleteSecret", "secretsmanager:DescribeSecret", "secretsmanager:GetSecretValue",
+        "cognito-idp:*"
+      ],
+      "Resource": "*",
+      "Condition": { "StringEquals": { "aws:ResourceTag/project": "hos-validation" } }
+    },
+    {
+      "Sid": "BucketByName",
+      "Effect": "Allow",
+      "Action": [
+        "s3:CreateBucket", "s3:DeleteBucket", "s3:PutBucketPolicy", "s3:PutBucketVersioning",
+        "s3:PutEncryptionConfiguration", "s3:PutBucketPublicAccessBlock", "s3:PutBucketTagging",
+        "s3:ListBucket", "s3:ListBucketVersions", "s3:DeleteObject", "s3:DeleteObjectVersion"
+      ],
+      "Resource": ["arn:aws:s3:::hos-val-*", "arn:aws:s3:::hos-val-*/*"]
+    },
+    {
+      "Sid": "LogsByName",
+      "Effect": "Allow",
+      "Action": ["logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:PutRetentionPolicy", "logs:TagResource",
+                 "logs:FilterLogEvents", "logs:GetLogEvents"],
+      "Resource": "arn:aws:logs:*:*:log-group:/hos-val/*"
+    },
+    {
+      "Sid": "Budget",
+      "Effect": "Allow",
+      "Action": ["budgets:ModifyBudget"],
+      "Resource": "arn:aws:budgets::*:budget/hos-val-*"
+    },
+    {
+      "Sid": "RdsServiceLinkedRole",
+      "Effect": "Allow",
+      "Action": "iam:CreateServiceLinkedRole",
+      "Resource": "arn:aws:iam::*:role/aws-service-role/rds.amazonaws.com/AWSServiceRoleForRDS",
+      "Condition": { "StringLike": { "iam:AWSServiceName": "rds.amazonaws.com" } }
+    },
+    {
+      "Sid": "NoEscalation",
+      "Effect": "Deny",
+      "Action": ["iam:CreateUser", "iam:CreateAccessKey", "iam:AttachUserPolicy", "iam:PutUserPolicy",
+                 "organizations:*", "account:*", "cloudtrail:StopLogging", "cloudtrail:DeleteTrail"],
+      "Resource": "*"
+    }
+  ]
+}
