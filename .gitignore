@@ -158,3 +158,10 @@ vite.config.ts.timestamp-*
 
 # Local development keys and data (tools/local/setup.mjs)
 .local/
+
+# OpenTofu: local variables and state are never committed (the provider lock file is)
+infra/**/validation.tfvars
+infra/**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan

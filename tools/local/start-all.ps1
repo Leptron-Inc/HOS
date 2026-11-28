@@ -9,6 +9,14 @@ $logs = Join-Path $root '.local\logs'
 New-Item -ItemType Directory -Force $logs | Out-Null
 $node = (Get-Command node).Source
 
+# Refuse to start a second copy: a busy port means a previous stack (or something else) is running.
+$busy = @(4100, 3000, 4000, 5173, 5174) | Where-Object {
+  Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort $_ -State Listen -ErrorAction SilentlyContinue
+}
+if ($busy.Count -gt 0) {
+  Write-Error "Ports already in use: $($busy -join ', '). Run tools/local/stop-all.ps1 first, or stop whatever holds them."
+}
+
 function Start-Service-Process([string]$name, [string]$dir, [string[]]$arguments) {
   $p = Start-Process $node -ArgumentList $arguments -WorkingDirectory (Join-Path $root $dir) `
     -RedirectStandardOutput (Join-Path $logs "$name.out.log") -RedirectStandardError (Join-Path $logs "$name.err.log") `
