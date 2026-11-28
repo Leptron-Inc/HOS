@@ -33,6 +33,8 @@ const HOS_ROLES = [
   'hos_relay',
   'hos_monitor',
   'hos_lookup_integration',
+  'hos_invalidation_reader',
+  'hos_seclog_reader',
 ];
 
 /**
@@ -51,6 +53,7 @@ const POLICY_ALLOWLIST: Record<string, { cmd: string; roles: string[] }> = {
   history_erase: { cmd: 'w', roles: ['hos_history_eraser'] },
   relay_access: { cmd: '*', roles: ['hos_relay'] },
   monitor_read: { cmd: 'r', roles: ['hos_monitor'] },
+  invalidation_read: { cmd: 'r', roles: ['hos_invalidation_reader'] },
 };
 
 describe('Catalog checks (H-MIG, H-FK-05, H-DEPT-03)', () => {

@@ -102,7 +102,10 @@ export class OutboxRelay {
           ORDER BY replay_requested_at LIMIT 100 FOR UPDATE SKIP LOCKED`,
       );
       for (const row of rows.rows) {
-        await this.queue.send(client, row.queue, row.envelope.ordering_key, row.envelope);
+        // A replay is a new delivery: it must not be deduplicated against the original send.
+        await this.queue.send(client, row.queue, row.envelope.ordering_key, row.envelope, {
+          deduplicationId: `replay-${row.id}`,
+        });
         await client.query(
           "UPDATE eventing.dead_letter SET status = 'replayed', replayed_at = now(), version = version + 1 WHERE id = $1",
           [row.id],

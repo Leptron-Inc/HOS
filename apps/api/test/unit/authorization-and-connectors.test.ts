@@ -27,6 +27,7 @@ describe('permission evaluation (CX-07, A-11, A-12, H-DEPT-01/02)', () => {
         propertyId: g.property,
         departmentId: g.department,
       })),
+      null,
     );
 
   it('organization-wide grants cover everything; property grants one property; department grants one department', () => {

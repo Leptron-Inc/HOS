@@ -10,7 +10,13 @@ export type RouteScope =
   | { readonly type: 'tenant'; readonly level: 'organization' | 'property' }
   | { readonly type: 'non_tenant'; readonly authenticated: boolean }
   | { readonly type: 'provisioning' }
-  | { readonly type: 'webhook' };
+  | { readonly type: 'webhook' }
+  | { readonly type: 'security_ops'; readonly scope: SecurityOpsScope };
+
+/** Scopes of a security-operations grant (closure item D; provisional grant contract, CX-16). */
+export type SecurityOpsScope = 'security_log:read' | 'security_log:fidelity';
+/** Holding this scope as well returns source addresses and client correlation values unmasked. */
+export const SECURITY_LOG_UNREDACTED = 'security_log:read_unredacted';
 
 /** `/v1/organizations/:organizationId/...` (level organization) or `.../properties/:propertyId/...`. */
 export const TenantRoute = (level: 'organization' | 'property' = 'organization') =>
@@ -27,3 +33,10 @@ export const ProvisioningRoute = () =>
 /** Inbound webhooks: tenant from the connector-instance record, after signature verification (CX-14). */
 export const WebhookRoute = () =>
   SetMetadata(ROUTE_SCOPE, { type: 'webhook' } satisfies RouteScope);
+
+/**
+ * The cell-level security-log operations interface (map §7.2 "Reading"): only a time-limited,
+ * MFA-backed security-operations grant with the named scope; never a tenant credential.
+ */
+export const SecurityOpsRoute = (scope: SecurityOpsScope) =>
+  SetMetadata(ROUTE_SCOPE, { type: 'security_ops', scope } satisfies RouteScope);

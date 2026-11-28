@@ -26,6 +26,7 @@ export const IAM_MANIFEST: ModuleManifest = {
   auditRecords: {
     authorization_denial: {
       permission: 'internal',
+      reason: 'internal',
       property_id: 'internal',
       department_id: 'internal',
     },

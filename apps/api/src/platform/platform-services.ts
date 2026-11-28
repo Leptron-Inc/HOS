@@ -2,6 +2,15 @@ import { hostname } from 'node:os';
 import type pg from 'pg';
 import { requireSettings, type AppConfig } from '../config/app-config.js';
 import { SecurityEventWriter } from '../kernel/audit/security-event-writer.js';
+import { SecurityLogReader } from '../kernel/audit/security-log-reader.js';
+import { CloudWatchLogsClient } from '@aws-sdk/client-cloudwatch-logs';
+import { S3Client } from '@aws-sdk/client-s3';
+import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
+import { awsClientOptions } from '../kernel/aws/client-options.js';
+import { CloudWatchLogSink } from '../kernel/observability/cloudwatch-log-sink.js';
+import { OtlpTraceExporter } from '../kernel/observability/otlp-trace-exporter.js';
+import { S3DocumentStorage } from '../modules/documents/s3-document-storage.js';
+import { AwsSecretStore } from '../modules/integration/aws-secret-store.js';
 import { createPool, endPool } from '../kernel/database/pools.js';
 import {
   IdempotencyStore,
@@ -15,6 +24,7 @@ import {
   CredentialVerifier,
   definePlatformIdentity,
   IamService,
+  configureMfaPolicy,
   PrincipalGrants,
 } from '../modules/iam/public/index.js';
 import { TenancyService } from '../modules/tenancy/public/index.js';
@@ -41,6 +51,7 @@ import {
   type SecretStore,
 } from '../modules/integration/public/index.js';
 import type { WebhookEndpoint } from '../kernel/database/tenant-lookup.js';
+import { InvalidationListener } from '../kernel/cache/invalidation.js';
 import {
   DocumentService,
   LocalEncryptedDocumentStorage,
@@ -69,12 +80,20 @@ export class PlatformServices {
   readonly tenantLookup: TenantLookup;
   readonly securityLog: SecurityEventWriter;
   readonly credentialVerifier: CredentialVerifier;
+  /** H: CloudWatch Logs export and OTLP trace export, when configured. */
+  readonly logExport: CloudWatchLogSink | undefined;
+  readonly tracer: OtlpTraceExporter | undefined;
+  /** Security-log operations interface (closure item D): API only, when configured. */
+  readonly securityOpsVerifier: CredentialVerifier | undefined;
+  readonly seclogReader: SecurityLogReader | undefined;
   readonly idempotency = new IdempotencyStore();
   readonly authorization: AuthorizationService;
   readonly tenancy: TenancyService;
   readonly iam: IamService;
   readonly workflow: WorkflowService;
   readonly configuration: ConfigurationService;
+  readonly invalidation: InvalidationListener | undefined;
+  private started = false;
   readonly security: SecurityService;
   readonly secretStore: SecretStore;
   readonly outboundHttp = new OutboundHttp();
@@ -92,7 +111,42 @@ export class PlatformServices {
         ? ['cellId', 'seclogUrl', 'issuers']
         : ['cellId', 'seclogUrl', 'workerUrl', 'relayUrl'],
     );
-    this.logger = new Logger(`hos-${role}`, config.logLevel);
+    const stdout = { write: (line: string) => process.stdout.write(`${line}\n`) };
+    this.logExport =
+      config.aws.logs === null
+        ? undefined
+        : new CloudWatchLogSink(new CloudWatchLogsClient(awsClientOptions(config.aws)), {
+            logGroup: config.aws.logs.group,
+            logStream: `${config.aws.logs.stream}/${role}-${process.pid}`,
+            fallback: stdout,
+          });
+    this.logger = new Logger(`hos-${role}`, config.logLevel, this.logExport ?? stdout);
+    this.tracer =
+      config.tracing.otlpTracesEndpoint === null
+        ? undefined
+        : new OtlpTraceExporter({
+            endpoint: config.tracing.otlpTracesEndpoint,
+            serviceName: `hos-${role}`,
+            resourceAttributes: {
+              'service.version': config.buildVersion,
+              ...(config.cellId !== null ? { 'hos.cell_id': config.cellId } : {}),
+            },
+          });
+    // Loss under pressure must be visible: export counters are read on each metrics scrape (P6).
+    this.metrics.addCollector(() => {
+      const logs = this.logExport?.stats();
+      if (logs !== undefined) {
+        for (const state of ['buffered', 'sent', 'dropped'] as const)
+          this.metrics.set('hos_log_export_lines', { state }, logs[state]);
+        this.metrics.set('hos_log_export_failed_batches', {}, logs.failedBatches);
+      }
+      const spans = this.tracer?.stats();
+      if (spans !== undefined) {
+        for (const state of ['queued', 'exported', 'dropped'] as const)
+          this.metrics.set('hos_trace_export_spans', { state }, spans[state]);
+        this.metrics.set('hos_trace_export_failed_batches', {}, spans.failedBatches);
+      }
+    });
     const pool = (url: string, name: string, max = config.database.poolMax) =>
       createPool({
         connectionString: url,
@@ -119,6 +173,7 @@ export class PlatformServices {
         .replace(/[^a-z0-9-]/g, '-')
         .slice(0, 40)}-${process.pid}`,
       aggregationWindowMs: config.security.seclogAggregationWindowMs,
+      fidelityRefreshMs: config.security.seclogFidelityRefreshMs,
       onWriteFailure: (reason) => {
         // A failed security-log write never un-rejects a request; P6 raises an operational alert.
         this.metrics.increment('hos_security_log_write_failures_total', { reason });
@@ -126,21 +181,51 @@ export class PlatformServices {
       },
     });
     this.credentialVerifier = new CredentialVerifier(config.identity.issuers);
+    // A separate verifier: security-operations tokens never authenticate on any tenant route.
+    const ops = role === 'api' ? config.security.securityOps : null;
+    this.securityOpsVerifier = ops === null ? undefined : new CredentialVerifier([ops.issuer]);
+    this.seclogReader =
+      ops === null || config.database.seclogReaderUrl === null
+        ? undefined
+        : new SecurityLogReader(this.openPool(config.database.seclogReaderUrl, 'seclog-reader', 2));
     this.tenancy = new TenancyService(this.tenantDb, this.idempotency);
     this.authorization = new AuthorizationService(
       this.tenantDb,
       (ctx, ids) => this.tenancy.activeDepartmentIds(ctx, ids),
-      { cacheTtlMs: config.identity.grantsCacheTtlMs },
+      { cacheTtlMs: config.identity.grantsCacheTtlMs, cacheUsable: () => this.cacheUsable() },
     );
+    configureMfaPolicy({ maxAgeSeconds: config.identity.mfaMaxAgeSeconds });
     this.iam = new IamService(this.tenantDb, this.idempotency, this.authorization);
     this.workflow = new WorkflowService(this.tenantDb, this.idempotency);
-    this.configuration = new ConfigurationService(this.tenantDb);
-    this.security = new SecurityService(this.tenantDb, this.idempotency);
+    this.configuration = new ConfigurationService(
+      this.tenantDb,
+      config.identity.configCacheTtlMs,
+      () => this.cacheUsable(),
+    );
+    // CX-19 across instances: without the feed, caches are never used (always correct, slower).
+    this.invalidation =
+      config.database.invalidationUrl === null
+        ? undefined
+        : new InvalidationListener({
+            connectionString: config.database.invalidationUrl,
+            pollIntervalMs: config.identity.invalidationPollMs,
+            staleAfterMs: config.identity.invalidationStaleAfterMs,
+            overlapMs: config.identity.invalidationOverlapMs,
+            logger: this.logger.child('invalidation'),
+            metrics: this.metrics,
+          });
+    this.invalidation?.register('iam_grants', this.authorization);
+    this.invalidation?.register('configuration', this.configuration);
     const storage = config.storage;
     this.secretStore =
-      storage.localSecretsDir !== null && storage.localSecretsKey !== null
-        ? new LocalEncryptedSecretStore(storage.localSecretsDir, storage.localSecretsKey)
-        : new UnavailableSecretStore(); // production: AWS Secrets Manager adapter, needs approved AWS resources (D-025)
+      config.aws.secrets !== null
+        ? new AwsSecretStore(
+            new SecretsManagerClient(awsClientOptions(config.aws)),
+            config.aws.secrets,
+          )
+        : storage.localSecretsDir !== null && storage.localSecretsKey !== null
+          ? new LocalEncryptedSecretStore(storage.localSecretsDir, storage.localSecretsKey)
+          : new UnavailableSecretStore(); // fail closed: no store configured
     this.integration = new IntegrationService(
       this.tenantDb,
       this.idempotency,
@@ -149,12 +234,29 @@ export class PlatformServices {
       storage.allowInsecureIntegrationHttp,
     );
     const documentStorage =
-      storage.documentStorageDir !== null && storage.documentEncryptionKey !== null
-        ? new LocalEncryptedDocumentStorage(
-            storage.documentStorageDir,
-            storage.documentEncryptionKey,
-          )
-        : new UnavailableDocumentStorage(); // production: S3 + KMS adapter, needs approved AWS resources (D-025)
+      config.aws.documents !== null
+        ? new S3DocumentStorage(new S3Client(awsClientOptions(config.aws)), config.aws.documents)
+        : storage.documentStorageDir !== null && storage.documentEncryptionKey !== null
+          ? new LocalEncryptedDocumentStorage(
+              storage.documentStorageDir,
+              storage.documentEncryptionKey,
+            )
+          : new UnavailableDocumentStorage(); // fail closed: no storage configured
+    // P7 access-request exports (closure item B): encrypted in the cell's document storage, bound to
+    // the organization; each participant module supplies its exporter through its public service.
+    this.security = new SecurityService(
+      this.tenantDb,
+      this.idempotency,
+      documentStorage,
+      [
+        {
+          module: 'iam',
+          subjectTypes: ['user'],
+          exportPage: (_type, subjectId, cursor) => this.iam.exportUserPage(subjectId, cursor),
+        },
+      ],
+      storage.dataExport,
+    );
     this.documents = new DocumentService(
       this.tenantDb,
       this.idempotency,
@@ -166,9 +268,12 @@ export class PlatformServices {
 
   /** The provisioning identity holds exactly the provisioning permission, organization-wide (CX-15). */
   provisioningGrants(organizationId: string, actorId: string): PrincipalGrants {
-    return new PrincipalGrants(organizationId, actorId, [
-      { permissions: new Set(PROVISIONING_PERMISSIONS), propertyId: null, departmentId: null },
-    ]);
+    return new PrincipalGrants(
+      organizationId,
+      actorId,
+      [{ permissions: new Set(PROVISIONING_PERMISSIONS), propertyId: null, departmentId: null }],
+      { kind: 'machine' },
+    );
   }
 
   /** P4 pre-tenant webhook endpoint lookup (C-21). */
@@ -177,6 +282,21 @@ export class PlatformServices {
   }
 
   /** Event subscriptions of modules other than the workflow engine (wired by the worker). */
+  /** Caches may serve entries only while the invalidation feed is fresh (bounded fallback). */
+  cacheUsable(): boolean {
+    return this.invalidation?.cacheUsable() ?? false;
+  }
+
+  /** Starts background listeners (the invalidation feed). Idempotent. */
+  async start(): Promise<void> {
+    if (this.started) return;
+    this.started = true;
+    this.logExport?.start();
+    this.tracer?.start();
+    this.securityLog.startFidelityRefresh();
+    await this.invalidation?.start();
+  }
+
   moduleSubscriptions(): readonly Subscription[] {
     return [
       defineSubscription<ConfigurationTables>({
@@ -236,7 +356,10 @@ export class PlatformServices {
   }
 
   async close(): Promise<void> {
+    await this.invalidation?.stop();
     await this.securityLog.close().catch(() => undefined);
     for (const pool of [this.runtimePool, this.seclogPool, ...this.extraPools]) await endPool(pool);
+    await this.tracer?.shutdown();
+    await this.logExport?.close();
   }
 }

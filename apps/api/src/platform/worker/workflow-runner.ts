@@ -12,6 +12,7 @@ import {
   definePlatformIdentity,
   PermissionDeniedError,
   PrincipalGrants,
+  privilegedAssuranceFailure,
   runWithGrants,
   type AuthorizationService,
 } from '../../modules/iam/public/index.js';
@@ -76,7 +77,9 @@ export class WorkflowRunner {
   }
 
   private async runInstanceStep(organizationId: string, instanceId: string): Promise<boolean> {
-    const engineGrants = new PrincipalGrants(organizationId, WORKFLOW_ENGINE.id, []);
+    const engineGrants = new PrincipalGrants(organizationId, WORKFLOW_ENGINE.id, [], {
+      kind: 'machine',
+    });
     const claimContext = this.context(organizationId, WORKFLOW_ENGINE.id, null, null);
     const claim = await runWithContext(claimContext, () =>
       runWithGrants(engineGrants, () => this.workflow.claimStep(instanceId)),
@@ -101,6 +104,11 @@ export class WorkflowRunner {
       }),
     );
     const grants = evaluation?.principal.status === 'active' ? evaluation.grants : undefined;
+    // Delegated work carries the initiator's MFA state recorded at start (closure item A); the
+    // policy applies to the action's declared permission, whatever the action body checks itself.
+    const assurance = { kind: 'delegated', mfa: claim.initiatedWithMfa } as const;
+    const mfaDenial =
+      action === undefined ? null : privilegedAssuranceFailure(action.permission, assurance);
     let outcome: Parameters<WorkflowService['recordOutcome']>[1];
     if (action === undefined) {
       outcome = { ok: false, error: 'workflow.action_unknown', retryable: false };
@@ -112,9 +120,20 @@ export class WorkflowRunner {
         .recordDenial(actionContext, action.permission, { propertyId: claim.propertyId })
         .catch(() => undefined);
       outcome = { ok: false, error: 'workflow.permission_denied', retryable: false };
+    } else if (mfaDenial !== null) {
+      await this.authorization
+        .recordDenial(actionContext, action.permission, { propertyId: claim.propertyId }, mfaDenial)
+        .catch(() => undefined);
+      this.metrics.increment('hos_authorization_denials_total', { reason: mfaDenial });
+      outcome = { ok: false, error: 'workflow.permission_denied', retryable: false };
     } else {
       try {
-        const actingGrants = new PrincipalGrants(organizationId, WORKFLOW_ENGINE.id, grants.grants);
+        const actingGrants = new PrincipalGrants(
+          organizationId,
+          WORKFLOW_ENGINE.id,
+          grants.grants,
+          assurance,
+        );
         const output = await runWithContext(actionContext, () =>
           runWithGrants(actingGrants, () => action.run(claim.input, claim.operationId)),
         );
@@ -157,8 +176,11 @@ export class WorkflowRunner {
       const context = this.context(task.organization_id, WORKFLOW_SCHEDULER.id, null, null);
       try {
         const instance = await runWithContext(context, () =>
-          runWithGrants(new PrincipalGrants(task.organization_id, WORKFLOW_SCHEDULER.id, []), () =>
-            this.workflow.runScheduledTask(task.id),
+          runWithGrants(
+            new PrincipalGrants(task.organization_id, WORKFLOW_SCHEDULER.id, [], {
+              kind: 'machine',
+            }),
+            () => this.workflow.runScheduledTask(task.id),
           ),
         );
         if (instance !== null) started += 1;

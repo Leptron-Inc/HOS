@@ -591,3 +591,109 @@ describe('One-time secrets are never stored for idempotent replay (E-26)', () =>
     }
   });
 });
+
+describe('Service identities: the machine realm (P2)', () => {
+  it('a registered service identity acts only through its roles, cannot cross realms, and stops working once deactivated', async () => {
+    const register = (subject: string, issuer: string) =>
+      call<{ id: string; realm: string; kind: string }>(
+        h,
+        'POST',
+        `${org(orgA)}/service-identities`,
+        {
+          token: adminA,
+          body: { display_name: subject, issuer, subject },
+        },
+      );
+    const reporting = await register('svc-reporting', h.machines.issuer);
+    expect(reporting.status).toBe(201);
+    expect(reporting.body).toMatchObject({ realm: 'machine', kind: 'service_identity' });
+    const machineToken = await token(h.machines, 'svc-reporting');
+    const departments = `${prop(orgA, A1)}/departments`;
+
+    // No role yet: refused and recorded.
+    const since = await lastSecuritySequence(urls.monitor);
+    expect((await call(h, 'GET', departments, { token: machineToken })).status).toBe(404);
+    const role = await call<{ id: string }>(h, 'POST', `${org(orgA)}/roles`, {
+      token: adminA,
+      body: {
+        code: 'svc_reader',
+        name: 'Service reader',
+        permissions: ['tenant:property:read', 'tenant:department:read'],
+      },
+    });
+    expect(role.status).toBe(201);
+    expect(
+      (
+        await call(h, 'POST', `${org(orgA)}/role-assignments`, {
+          token: adminA,
+          body: {
+            user_id: reporting.body.id,
+            role_id: role.body.id,
+            scope_property_id: A1,
+            scope_department_id: null,
+          },
+        })
+      ).status,
+    ).toBe(201);
+    expect((await call(h, 'GET', departments, { token: machineToken })).status).toBe(200);
+    // Its role does not reach another property, another organization, or a write.
+    expect(
+      (await call(h, 'GET', `${prop(orgA, A2)}/departments`, { token: machineToken })).status,
+    ).toBe(404);
+    expect(
+      (await call(h, 'GET', `${prop(orgB, B1)}/departments`, { token: machineToken })).status,
+    ).toBe(404);
+    expect(
+      (
+        await call(h, 'POST', departments, {
+          token: machineToken,
+          body: { code: 'SVC', name: 'Not allowed' },
+        })
+      ).status,
+    ).toBe(403);
+
+    // The same subject from the staff issuer is a different, unknown principal (same 404 as an
+    // unknown organization).
+    expect(
+      (await call(h, 'GET', departments, { token: await token(h.staff, 'svc-reporting') })).status,
+    ).toBe(404);
+    // A service identity registered against a staff issuer is refused for the realm mismatch.
+    const misrealm = await register('svc-misrealm', h.staff.issuer);
+    expect(misrealm.status).toBe(201);
+    expect(
+      (
+        await call(h, 'POST', `${org(orgA)}/role-assignments`, {
+          token: adminA,
+          body: {
+            user_id: misrealm.body.id,
+            role_id: role.body.id,
+            scope_property_id: A1,
+            scope_department_id: null,
+          },
+        })
+      ).status,
+    ).toBe(201);
+    expect(
+      (await call(h, 'GET', departments, { token: await token(h.staff, 'svc-misrealm') })).status,
+    ).toBe(404);
+
+    // Deactivation revokes it at once.
+    const deactivated = await call(h, 'POST', `${org(orgA)}/users/${reporting.body.id}/status`, {
+      token: adminA,
+      body: { status: 'inactive' },
+      headers: { 'if-match': '"1"' },
+    });
+    expect(deactivated.status).toBe(200);
+    expect((await call(h, 'GET', departments, { token: machineToken })).status).toBe(404);
+
+    const reasons = (await securityEvents(urls.monitor, since)).map((e) => e.reason);
+    expect(reasons).toEqual(
+      expect.arrayContaining([
+        'no_role_in_scope',
+        'principal_unknown',
+        'realm_mismatch',
+        'principal_inactive',
+      ]),
+    );
+  });
+});

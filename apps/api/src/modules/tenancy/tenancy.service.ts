@@ -17,6 +17,8 @@ import {
   type TenantDatabase,
   type TenantTx,
   type WriteResult,
+  ALL_KEYS,
+  recordInvalidation,
 } from '../../kernel/public.js';
 import { requirePermission } from '../iam/public/authorizer.js';
 import { TENANCY_MANIFEST, type TenancyTables } from './tenancy.manifest.js';
@@ -450,6 +452,7 @@ export class TenancyService {
         propertyId,
         diff,
       );
+      await recordInvalidation(tx, 'iam_grants', ALL_KEYS);
       await publishEvent(
         tx,
         DepartmentUpdated,

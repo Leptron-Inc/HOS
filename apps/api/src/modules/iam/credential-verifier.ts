@@ -24,6 +24,18 @@ export interface TrustedIssuer {
   readonly jwks?: { readonly keys: readonly Record<string, unknown>[] };
   /** Accepted signature algorithms (no `none`, no HMAC shared secrets). */
   readonly algorithms?: readonly string[];
+  /**
+   * The verified claim values by which THIS issuer asserts multi-factor authentication. Without it,
+   * tokens from this issuer never satisfy the privileged-operation MFA policy (closure item A).
+   */
+  readonly mfa?: { readonly amr?: readonly string[]; readonly acr?: readonly string[] };
+  /**
+   * The claim that carries the audience: `aud` (default) or `client_id` (OAuth access tokens that
+   * name their client instead of an audience, for example Amazon Cognito without resource binding).
+   */
+  readonly audienceClaim?: 'aud' | 'client_id';
+  /** Claims that must have exactly these values, for example `{"token_use": "access"}`. */
+  readonly requiredClaims?: Readonly<Record<string, string>>;
 }
 
 export interface VerifiedCredential {
@@ -33,6 +45,12 @@ export interface VerifiedCredential {
   readonly issuedAt: Date;
   readonly authTime: Date | null;
   readonly mfa: boolean;
+  readonly expiresAt: Date;
+  /**
+   * OAuth scopes (`scope` string or `scp` list). Ignored on tenant routes (CX-04: permissions come
+   * from P2, never from tokens); used only by the security-log operations interface.
+   */
+  readonly scopes: readonly string[];
 }
 
 export type CredentialFailure =
@@ -94,11 +112,16 @@ export class CredentialVerifier {
     try {
       const { payload } = await jwtVerify(token, entry.keys, {
         issuer: entry.config.issuer,
-        audience: entry.config.audience,
+        ...(entry.config.audienceClaim === 'client_id' ? {} : { audience: entry.config.audience }),
         algorithms: [...(entry.config.algorithms ?? DEFAULT_ALGORITHMS)],
         clockTolerance: this.clockToleranceSeconds,
         requiredClaims: ['sub', 'exp', 'iat'],
       });
+      if (entry.config.audienceClaim === 'client_id' && payload.client_id !== entry.config.audience)
+        throw new CredentialError('audience_invalid');
+      for (const [claim, value] of Object.entries(entry.config.requiredClaims ?? {})) {
+        if (payload[claim] !== value) throw new CredentialError('credential_malformed');
+      }
       const subject = payload.sub ?? '';
       if (subject === '' || subject.length > 500) throw new CredentialError('credential_malformed');
       const amr = Array.isArray(payload.amr)
@@ -110,8 +133,12 @@ export class CredentialVerifier {
         realm: entry.config.realm,
         issuedAt: new Date((payload.iat ?? 0) * 1000),
         authTime: typeof payload.auth_time === 'number' ? new Date(payload.auth_time * 1000) : null,
+        expiresAt: new Date((payload.exp ?? 0) * 1000),
+        scopes: scopesOf(payload.scope, payload.scp),
         mfa:
-          amr.includes('mfa') || amr.includes('otp') || amr.includes('hwk') || amr.includes('swk'),
+          amr.some((value) => entry.config.mfa?.amr?.includes(value) === true) ||
+          (typeof payload.acr === 'string' &&
+            entry.config.mfa?.acr?.includes(payload.acr) === true),
       };
     } catch (error) {
       if (error instanceof CredentialError) throw error;
@@ -147,4 +174,13 @@ function unverifiedIssuer(token: string): string {
     if (error instanceof CredentialError) throw error;
     throw new CredentialError('credential_malformed');
   }
+}
+
+/** Reads scopes from `scope` (space-separated) or `scp` (list); malformed values give none. */
+function scopesOf(scope: unknown, scp: unknown): readonly string[] {
+  const valid = (v: unknown): v is string =>
+    typeof v === 'string' && /^[A-Za-z0-9:._-]{1,100}$/.test(v);
+  if (typeof scope === 'string') return scope.split(' ').filter(valid).slice(0, 50);
+  if (Array.isArray(scp)) return scp.filter(valid).slice(0, 50);
+  return [];
 }

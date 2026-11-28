@@ -1,4 +1,10 @@
-import { Injectable, Module, type DynamicModule, type OnApplicationShutdown } from '@nestjs/common';
+import {
+  Injectable,
+  Module,
+  type DynamicModule,
+  type OnApplicationBootstrap,
+  type OnApplicationShutdown,
+} from '@nestjs/common';
 import { APP_FILTER, APP_INTERCEPTOR, DiscoveryModule } from '@nestjs/core';
 import type { AppConfig } from './config/app-config.js';
 import { ConfigModule } from './config/config.module.js';
@@ -14,6 +20,7 @@ import {
   ConfigurationProvisioningController,
 } from './platform/http/controllers/configuration.controller.js';
 import { SecurityController } from './platform/http/controllers/security.controller.js';
+import { SecurityLogController } from './platform/http/controllers/security-log.controller.js';
 import { IntegrationController } from './platform/http/controllers/integration.controller.js';
 import { WebhookController } from './platform/http/controllers/webhook.controller.js';
 import { DocumentsController } from './platform/http/controllers/documents.controller.js';
@@ -23,8 +30,12 @@ import { RouteScopeCheck } from './platform/http/route-scope.check.js';
 import { PlatformServices } from './platform/platform-services.js';
 
 @Injectable()
-class PlatformLifecycle implements OnApplicationShutdown {
+class PlatformLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
   constructor(private readonly services: PlatformServices) {}
+
+  async onApplicationBootstrap(): Promise<void> {
+    await this.services.start();
+  }
 
   async onApplicationShutdown(): Promise<void> {
     // Flushes pending security-log aggregates and ends every pool.
@@ -54,6 +65,7 @@ export class AppModule {
         ConfigurationController,
         ConfigurationProvisioningController,
         SecurityController,
+        SecurityLogController,
         IntegrationController,
         WebhookController,
         DocumentsController,

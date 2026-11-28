@@ -1,4 +1,9 @@
-import { appendAudit, type RequestContext, type TenantDatabase } from '../../kernel/public.js';
+import {
+  appendAudit,
+  type InvalidationHandler,
+  type RequestContext,
+  type TenantDatabase,
+} from '../../kernel/public.js';
 import { IAM_MANIFEST } from './iam.manifest.js';
 import type { IamTables } from './iam.tables.js';
 import {
@@ -32,10 +37,12 @@ export type ActiveDepartmentResolver = (
 export interface AuthorizationServiceOptions {
   /** CX-19: how long evaluated grants are reused. Changes invalidate them immediately. */
   readonly cacheTtlMs: number;
+  /** False while the cross-instance invalidation feed is stale: the cache is bypassed (bounded fallback). */
+  readonly cacheUsable?: () => boolean;
   readonly now?: () => number;
 }
 
-export class AuthorizationService {
+export class AuthorizationService implements InvalidationHandler {
   private readonly cache = new Map<string, { evaluation: Evaluation; expires: number }>();
 
   constructor(
@@ -65,13 +72,17 @@ export class AuthorizationService {
           kind: 'service_identity',
           sessionsValidAfter: new Date(0),
         },
-        grants: new PrincipalGrants(organizationId, actor.id, [
-          { permissions: platform.permissions, propertyId: null, departmentId: null },
-        ]),
+        grants: new PrincipalGrants(
+          organizationId,
+          actor.id,
+          [{ permissions: platform.permissions, propertyId: null, departmentId: null }],
+          { kind: 'machine' },
+        ),
       };
     }
     const key = `${organizationId}:${actor.id}`;
-    const cached = this.cache.get(key);
+    const usable = this.options.cacheUsable?.() ?? true;
+    const cached = usable ? this.cache.get(key) : undefined;
     if (cached !== undefined && cached.expires > this.now()) return cached.evaluation;
 
     const loaded = await this.db.transactionFor<
@@ -134,20 +145,24 @@ export class AuthorizationService {
       }));
     const evaluation: Evaluation = {
       principal: loaded.principal,
-      grants: new PrincipalGrants(organizationId, actor.id, grants),
+      grants: new PrincipalGrants(organizationId, actor.id, grants, null),
     };
-    this.cache.set(key, { evaluation, expires: this.now() + this.options.cacheTtlMs });
+    if (usable) this.cache.set(key, { evaluation, expires: this.now() + this.options.cacheTtlMs });
     return evaluation;
   }
 
-  /** CX-19: called when assignments, roles or users change (locally and from iam events). */
+  /** CX-19: called locally after a change and, on every instance, from the invalidation feed. */
   invalidate(organizationId: string, actorId?: string): void {
-    if (actorId !== undefined) {
+    if (actorId !== undefined && actorId !== '*') {
       this.cache.delete(`${organizationId}:${actorId}`);
       return;
     }
     for (const key of this.cache.keys())
       if (key.startsWith(`${organizationId}:`)) this.cache.delete(key);
+  }
+
+  clear(): void {
+    this.cache.clear();
   }
 
   /**
@@ -158,6 +173,7 @@ export class AuthorizationService {
     ctx: RequestContext,
     permission: string,
     target: AuthorizationTarget,
+    reason: 'permission_missing' | 'mfa_missing' | 'mfa_stale' = 'permission_missing',
   ): Promise<void> {
     await this.db.transactionFor(ctx, IAM_MANIFEST, (tx) =>
       appendAudit(tx, IAM_MANIFEST, {
@@ -169,6 +185,7 @@ export class AuthorizationService {
         propertyId: target.propertyId ?? null,
         changes: {
           permission: { after: permission },
+          reason: { after: reason },
           property_id: { after: target.propertyId ?? null },
           department_id: { after: target.departmentId ?? null },
         },

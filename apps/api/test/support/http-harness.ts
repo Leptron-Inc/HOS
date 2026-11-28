@@ -47,9 +47,16 @@ export async function token(
     issuedAt?: number;
     claims?: Record<string, unknown>;
     audience?: string;
+    /** Verified MFA claims (amr, auth_time); default true. false = password only. */
+    mfa?: boolean;
   } = {},
 ): Promise<string> {
-  const jwt = new SignJWT({ ...(options.claims ?? {}) })
+  const issuedAt = options.issuedAt ?? Math.floor(Date.now() / 1000);
+  const mfaClaims =
+    options.mfa === false
+      ? { amr: ['pwd'], auth_time: issuedAt }
+      : { amr: ['pwd', 'mfa'], auth_time: issuedAt };
+  const jwt = new SignJWT({ ...mfaClaims, ...(options.claims ?? {}) })
     .setProtectedHeader({ alg: 'ES256', kid: 'k1' })
     .setIssuer(issuer.issuer)
     .setSubject(subject)
@@ -72,10 +79,12 @@ export interface Harness {
 export async function startHarness(
   urls: TestDatabaseUrls,
   env: Record<string, string> = {},
+  /** Reuse another harness's issuers (a second instance of the same cell trusts the same keys). */
+  shared?: Pick<Harness, 'staff' | 'guests' | 'machines'>,
 ): Promise<Harness> {
-  const staff = await createIssuer(STAFF_ISSUER, 'hotel_employee');
-  const guests = await createIssuer(GUEST_ISSUER, 'guest');
-  const machines = await createIssuer(MACHINE_ISSUER, 'machine');
+  const staff = shared?.staff ?? (await createIssuer(STAFF_ISSUER, 'hotel_employee'));
+  const guests = shared?.guests ?? (await createIssuer(GUEST_ISSUER, 'guest'));
+  const machines = shared?.machines ?? (await createIssuer(MACHINE_ISSUER, 'machine'));
   const storageRoot = mkdtempSync(join(tmpdir(), 'hos-storage-'));
   const config = loadConfig({
     HOS_LOCAL_SECRETS_DIR: join(storageRoot, 'secrets'),
@@ -97,6 +106,7 @@ export async function startHarness(
         audience: AUDIENCE,
         realm: i.realm,
         jwks: { keys: [i.publicJwk] },
+        mfa: { amr: ['mfa', 'hwk'] },
       })),
     ),
     HOS_PROVISIONING_ISSUER: MACHINE_ISSUER,
