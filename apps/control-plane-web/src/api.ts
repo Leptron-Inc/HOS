@@ -1,4 +1,4 @@
-/** Control Plane API client (through the /cp proxy) and development sign-in. */
+/** Control Plane API client (through the /cp proxy). */
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -8,15 +8,6 @@ export class ApiError extends Error {
     this.name = 'ApiError';
   }
 }
-
-const TOKEN_KEY = 'hos.cp.token';
-export const session = {
-  get: () => sessionStorage.getItem(TOKEN_KEY),
-  set: (token: string | null) =>
-    token === null
-      ? sessionStorage.removeItem(TOKEN_KEY)
-      : sessionStorage.setItem(TOKEN_KEY, token),
-};
 
 export async function cp<T>(
   token: string,
@@ -43,18 +34,6 @@ export async function cp<T>(
     throw new ApiError(response.status, code);
   }
   return parsed as T;
-}
-
-/** Development only: the local identity issuer signs an operator token (no provider yet, D-021). */
-export async function devSignIn(subject: string): Promise<string> {
-  const response = await fetch('/idp/token', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ issuer: 'operators', subject }),
-  });
-  const body = (await response.json()) as { access_token?: unknown };
-  if (!response.ok || typeof body.access_token !== 'string') throw new Error('sign-in failed');
-  return body.access_token;
 }
 
 export const errorText = (error: unknown): string =>

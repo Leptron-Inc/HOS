@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { storedToken, storeToken } from './auth/session';
+import { useEffect, useState } from 'react';
+import { createSession, currentPath } from './auth/session';
 import { ApiStatus } from './components/ApiStatus';
 import { SignIn } from './components/SignIn';
 import { AcceptInvitation, Workspace } from './components/Workspace';
@@ -13,12 +13,41 @@ function invitationFromLocation(): { organizationId: string; token: string } | n
   return organizationId !== null && token !== null ? { organizationId, token } : null;
 }
 
+const auth = createSession();
+
 export function App() {
-  const [token, setToken] = useState<string | null>(() => storedToken());
+  const [token, setToken] = useState<string | null>(null);
+  const [completing, setCompleting] = useState(() => auth?.isCallback() ?? false);
+  const [signInError, setSignInError] = useState<string | null>(null);
   const [invitation, setInvitation] = useState(invitationFromLocation);
-  const signIn = (value: string | null) => {
-    storeToken(value);
-    setToken(value);
+
+  // Returning from the identity provider: exchange the code (PKCE), then restore the location.
+  useEffect(() => {
+    if (auth === null || !auth.isCallback()) return;
+    auth
+      .completeCallback()
+      .then((value) => {
+        setToken(value);
+        setInvitation(invitationFromLocation());
+      })
+      .catch(() => setSignInError('Sign-in did not complete. Please try again.'))
+      .finally(() => setCompleting(false));
+  }, []);
+
+  // Refresh the in-memory token before it expires; a refused refresh signs the user out.
+  useEffect(() => {
+    if (auth === null || token === null) return undefined;
+    const wait = auth.msUntilRefresh();
+    if (wait === null) return undefined;
+    const timer = setTimeout(() => {
+      void auth.refresh().then(setToken);
+    }, wait);
+    return () => clearTimeout(timer);
+  }, [token]);
+
+  const signOut = () => {
+    setToken(null);
+    auth?.signOut(`${window.location.origin}/`);
   };
   const invitationDone = () => {
     window.history.replaceState(null, '', window.location.pathname);
@@ -40,7 +69,7 @@ export function App() {
         <div className="header__actions">
           <ApiStatus baseUrl={apiBaseUrl} />
           {token !== null && (
-            <button type="button" className="secondary" onClick={() => signIn(null)}>
+            <button type="button" className="secondary" onClick={signOut}>
               Sign out
             </button>
           )}
@@ -48,8 +77,14 @@ export function App() {
       </header>
 
       <main className="shell__main">
-        {token === null ? (
-          <SignIn onToken={signIn} />
+        {completing ? (
+          <p className="muted">Signing in…</p>
+        ) : token === null ? (
+          <SignIn
+            available={auth !== null}
+            error={signInError}
+            onSignIn={() => void auth?.signIn(currentPath())}
+          />
         ) : invitation !== null ? (
           <AcceptInvitation
             baseUrl={apiBaseUrl}

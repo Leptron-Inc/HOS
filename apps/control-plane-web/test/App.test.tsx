@@ -6,6 +6,15 @@ const json = (body: unknown, status = 200) =>
   Promise.resolve(new Response(JSON.stringify(body), { status }));
 const ORG = '0a100000-0000-4000-8000-00000000000a';
 
+/** Simulates the return from the identity provider for a pending PKCE sign-in. */
+function returningFromProvider() {
+  sessionStorage.setItem(
+    'hos.cp.signin',
+    JSON.stringify({ state: 's1', verifier: 'v'.repeat(43), returnTo: '/' }),
+  );
+  window.history.pushState(null, '', '/auth/callback?code=c1&state=s1');
+}
+
 describe('Control Plane console', () => {
   it('signs in, lists organizations, and shows the one-time invitation after creating one', async () => {
     sessionStorage.clear();
@@ -27,9 +36,13 @@ describe('Control Plane console', () => {
         calls.push({
           url,
           method: init?.method ?? 'GET',
-          body: init?.body === undefined ? undefined : JSON.parse(init.body as string),
+          body:
+            typeof init?.body === 'string' && init.body.startsWith('{')
+              ? JSON.parse(init.body)
+              : init?.body,
         });
-        if (url === '/idp/token') return json({ access_token: 'a.b.c' });
+        if (url.endsWith('/idp/operators/token'))
+          return json({ access_token: 'a.b.c', expires_in: 3600 });
         if (url === '/cp/v1/me')
           return json({
             subject: 'ops',
@@ -56,10 +69,10 @@ describe('Control Plane console', () => {
         return json({ code: 'not_found' }, 404);
       }),
     );
+    returningFromProvider();
     render(<App />);
-    fireEvent.change(screen.getByLabelText('Operator user name'), { target: { value: 'ops' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     expect(await screen.findByText('No organizations yet.')).toBeDefined();
+    expect(window.location.pathname).toBe('/');
     fireEvent.change(screen.getByLabelText('Organization name'), {
       target: { value: 'Harbour Hotels' },
     });
@@ -83,10 +96,14 @@ describe('Control Plane console', () => {
   });
 
   it('without an operator grant, shows no access', async () => {
-    sessionStorage.setItem('hos.cp.token', 'a.b.c');
+    returningFromProvider();
     vi.stubGlobal(
       'fetch',
-      vi.fn(() => json({ code: 'no_operator_access' }, 403)),
+      vi.fn((url: string) =>
+        url.endsWith('/idp/operators/token')
+          ? json({ access_token: 'a.b.c', expires_in: 3600 })
+          : json({ code: 'no_operator_access' }, 403),
+      ),
     );
     render(<App />);
     expect(await screen.findByText('no_operator_access (403)')).toBeDefined();

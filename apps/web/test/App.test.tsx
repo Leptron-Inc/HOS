@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
 
@@ -24,7 +24,8 @@ describe('App shell', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn((input: string) => {
-        if (input === '/idp/token') return json({ access_token: 'a.b.c' });
+        if (input.endsWith('/idp/staff/token'))
+          return json({ access_token: 'a.b.c', expires_in: 3600 });
         if (input.endsWith('/health/ready'))
           return json({ status: 'ready', checks: { database: 'up' } });
         if (input === '/api/v1/me') return json({ realm: 'hotel_employee', organizations: [org] });
@@ -47,12 +48,19 @@ describe('App shell', () => {
         return json({ code: 'not_found' }, 404);
       }),
     );
+    // Returning from the identity provider with a code for the pending PKCE sign-in.
+    sessionStorage.setItem(
+      'hos.cell.signin',
+      JSON.stringify({ state: 's1', verifier: 'v'.repeat(43), returnTo: '/' }),
+    );
+    window.history.pushState(null, '', '/auth/callback?code=c1&state=s1');
     render(<App />);
-    fireEvent.change(screen.getByLabelText('User name'), { target: { value: 'asha.menon' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     expect(await screen.findByRole('heading', { name: 'Harbour Hotels' })).toBeDefined();
     expect(await screen.findByText('Harbour View')).toBeDefined();
     expect(await screen.findByText('INR')).toBeDefined();
+    expect(window.location.pathname).toBe('/');
+    expect(window.location.search).toBe('');
+    expect(sessionStorage.getItem('hos.cell.signin')).toBeNull();
     sessionStorage.clear();
   });
 });

@@ -12,8 +12,9 @@ Runs the HOS cell and the Leptron Control Plane together on one machine, against
 | Control Plane web app (`apps/control-plane-web`) | http://127.0.0.1:5174 | via the Control Plane API |
 | Development identity issuer (`tools/dev-identity`) | http://127.0.0.1:4100 | — |
 
-The identity provider is not chosen yet (D-021). `tools/dev-identity` signs real ES256 tokens for any
-user name, so the APIs verify them like a provider's tokens. It refuses to run in production and
+Both web apps sign in with the OAuth 2.0 authorization code flow and PKCE. Locally, `tools/dev-identity`
+plays the provider: it signs real ES256 tokens for any user name, so the APIs verify them like a
+provider's tokens (for Cognito, set `VITE_OIDC_PROVIDER=cognito`, `VITE_COGNITO_DOMAIN`, `VITE_OIDC_CLIENT_ID`). It refuses to run in production and
 listens on 127.0.0.1 only.
 
 ## One-time setup
@@ -49,13 +50,14 @@ powershell -ExecutionPolicy Bypass -File tools/local/stop-all.ps1
 
 ## Use
 
-1. Open http://127.0.0.1:5174 and sign in as `leptron.admin`.
+1. Open http://127.0.0.1:5174, choose **Sign in**, and sign in as `leptron.admin` on the local
+   identity service's page (keep "Second factor completed" ticked: the Control Plane requires MFA).
 2. Create an organization. The cell provisions it and returns a one-time invitation link for the
    first administrator. The Control Plane does not store the link.
 3. Open the organization and provision a property with its configuration. You can then change its
    status or configuration.
-4. Open the invitation link (http://127.0.0.1:5173/...), sign in as any new user name and accept the
-   invitation. The hotel app then shows the organization, its properties and the effective
+4. Open the invitation link (http://127.0.0.1:5173/...), choose **Sign in**, sign in as any new user
+   name and accept the invitation. The hotel app then shows the organization, its properties and the effective
    configuration, all read from the cell database.
 
 `node tools/local/demo-workflow.mjs` runs the same workflow through the two web apps' proxies.

@@ -1,29 +1,30 @@
+import { browserOidcConfig, OidcBrowserSession } from '@hos/shared';
+
 /**
- * The signed-in user's access token, kept for this browser tab only (sessionStorage).
- *
- * The identity provider is not chosen yet (D-021). In development the token comes from the local
- * development identity issuer (tools/dev-identity, proxied at /idp); production builds offer no
- * sign-in until a provider is integrated.
+ * Hotel staff sign-in: OAuth 2.0 authorization code flow with PKCE, provider-neutral (see
+ * browserOidcConfig in @hos/shared for VITE_OIDC_PROVIDER: dev, cognito or oidc). The access token
+ * is kept in memory only; browser storage holds only the one-time sign-in round trip.
  */
-const KEY = 'hos.cell.token';
-
-export function storedToken(): string | null {
-  return sessionStorage.getItem(KEY);
-}
-
-export function storeToken(token: string | null): void {
-  if (token === null) sessionStorage.removeItem(KEY);
-  else sessionStorage.setItem(KEY, token);
-}
-
-export async function devSignIn(subject: string): Promise<string> {
-  const response = await fetch('/idp/token', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ issuer: 'staff', subject }),
+export function createSession(): OidcBrowserSession | null {
+  const config = browserOidcConfig(import.meta.env, {
+    origin: window.location.origin,
+    devRealm: 'staff',
+    devClientId: 'hos-web-local',
   });
-  if (!response.ok) throw new Error('sign-in failed');
-  const body = (await response.json()) as { access_token?: unknown };
-  if (typeof body.access_token !== 'string') throw new Error('sign-in failed');
-  return body.access_token;
+  return config === null
+    ? null
+    : new OidcBrowserSession(config, {
+        store: window.sessionStorage,
+        pendingKey: 'hos.cell.signin',
+        location: {
+          get href() {
+            return window.location.href;
+          },
+          assign: (url) => window.location.assign(url),
+          replace: (path) => window.history.replaceState(null, '', path),
+        },
+      });
 }
+
+export const currentPath = (): string =>
+  `${window.location.pathname}${window.location.search}${window.location.hash}`;

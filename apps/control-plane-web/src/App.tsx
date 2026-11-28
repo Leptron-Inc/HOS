@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import {
   cp,
-  devSignIn,
   errorText,
-  session,
   type AuditRecord,
   type Invitation,
   type Me,
@@ -12,6 +10,7 @@ import {
   type Property,
   type ProvisioningRequest,
 } from './api';
+import { createSession, currentPath } from './auth/session';
 
 const CELL_WEB_URL = import.meta.env.VITE_CELL_WEB_URL ?? 'http://127.0.0.1:5173';
 const PERMISSIONS = [
@@ -37,16 +36,38 @@ const ErrorText = ({ text }: { text: string | null }) =>
     </p>
   );
 
+const auth = createSession();
+
 export function App() {
-  const [token, setToken] = useState<string | null>(() => session.get());
+  const [token, setToken] = useState<string | null>(null);
+  const [completing, setCompleting] = useState(() => auth?.isCallback() ?? false);
   const [me, setMe] = useState<Me | null>(null);
   const [view, setView] = useState<View>({ name: 'organizations' });
   const [error, setError] = useState<string | null>(null);
 
+  // Returning from the identity provider: exchange the code (PKCE). The token stays in memory.
+  useEffect(() => {
+    if (auth === null || !auth.isCallback()) return;
+    auth
+      .completeCallback()
+      .then(setToken)
+      .catch(() => setError('Sign-in did not complete. Please try again.'))
+      .finally(() => setCompleting(false));
+  }, []);
+  useEffect(() => {
+    if (auth === null || token === null) return undefined;
+    const wait = auth.msUntilRefresh();
+    if (wait === null) return undefined;
+    const timer = setTimeout(() => {
+      void auth.refresh().then(setToken);
+    }, wait);
+    return () => clearTimeout(timer);
+  }, [token]);
+
   const signOut = () => {
-    session.set(null);
     setToken(null);
     setMe(null);
+    auth?.signOut(`${window.location.origin}/`);
   };
   useEffect(() => {
     if (token === null) return;
@@ -103,13 +124,13 @@ export function App() {
         )}
       </header>
       <main className="shell__main">
-        {token === null ? (
+        {completing ? (
+          <p className="muted">Signing in…</p>
+        ) : token === null ? (
           <SignIn
-            onToken={(t) => {
-              session.set(t);
-              setError(null);
-              setToken(t);
-            }}
+            available={auth !== null}
+            error={error}
+            onSignIn={() => void auth?.signIn(currentPath(), 'login')}
           />
         ) : me === null ? (
           error !== null ? (
@@ -151,10 +172,12 @@ export function App() {
   );
 }
 
-function SignIn({ onToken }: { onToken: (token: string) => void }) {
-  const [subject, setSubject] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  if (!import.meta.env.DEV) {
+function SignIn(props: {
+  readonly available: boolean;
+  readonly error: string | null;
+  readonly onSignIn: () => void;
+}) {
+  if (!props.available) {
     return (
       <section className="panel">
         <h1>Sign in</h1>
@@ -162,34 +185,22 @@ function SignIn({ onToken }: { onToken: (token: string) => void }) {
       </section>
     );
   }
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    devSignIn(subject.trim())
-      .then(onToken)
-      .catch(() => setError('Sign-in failed. Is the development identity issuer running?'));
-  };
   return (
     <section className="panel" aria-labelledby="signin">
       <h1 id="signin">Operator sign-in</h1>
-      <p className="notice">
-        Development sign-in through the local identity issuer. Access still requires an operator
-        grant in the Control Plane.
+      <p>
+        Sign in with your Leptron operator account. Multi-factor authentication is required, and
+        access also needs an operator grant in the Control Plane.
       </p>
-      <form className="form" onSubmit={submit}>
-        <label className="field">
-          Operator user name
-          <input
-            value={subject}
-            onChange={(e) => setSubject(e.target.value)}
-            required
-            pattern="[A-Za-z0-9@._:-]{1,200}"
-          />
-        </label>
-        <div className="actions">
-          <button type="submit">Sign in</button>
-        </div>
-      </form>
-      <ErrorText text={error} />
+      {import.meta.env.DEV && (
+        <p className="notice">Development: the local identity service accepts any user name.</p>
+      )}
+      <div className="actions">
+        <button type="button" onClick={props.onSignIn}>
+          Sign in
+        </button>
+      </div>
+      <ErrorText text={props.error} />
     </section>
   );
 }
