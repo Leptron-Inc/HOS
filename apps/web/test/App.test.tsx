@@ -56,7 +56,7 @@ describe('App shell', () => {
     window.history.pushState(null, '', '/auth/callback?code=c1&state=s1');
     render(<App />);
     expect(await screen.findByRole('heading', { name: 'Harbour Hotels' })).toBeDefined();
-    expect(await screen.findByText('Harbour View')).toBeDefined();
+    expect(await screen.findByRole('heading', { name: 'Harbour View' })).toBeDefined();
     expect(await screen.findByText('INR')).toBeDefined();
     expect(window.location.pathname).toBe('/');
     expect(window.location.search).toBe('');

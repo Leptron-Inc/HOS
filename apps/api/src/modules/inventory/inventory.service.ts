@@ -687,6 +687,24 @@ export class InventoryService {
     });
   }
 
+  /** Internal interface for B2: the active rooms of a room type (room assignment). */
+  activeRoomsOfType(propertyId: string, roomTypeId: string): Promise<RoomView[]> {
+    return this.tx(async (tx) =>
+      (
+        await tx.db
+          .selectFrom('app.inv_room')
+          .selectAll()
+          .where('organization_id', '=', tx.context.tenant.organizationId)
+          .where('property_id', '=', propertyId)
+          .where('room_type_id', '=', roomTypeId)
+          .where('status', '=', 'active')
+          .orderBy('number')
+          .limit(2000)
+          .execute()
+      ).map(roomView),
+    );
+  }
+
   /** Internal interface for B2: a room type's name and occupancy, for reservation views. */
   roomTypeInfo(propertyId: string, roomTypeId: string): Promise<RoomTypeView | null> {
     return this.tx(async (tx) => {

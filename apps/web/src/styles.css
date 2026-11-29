@@ -305,3 +305,86 @@ tr.selected td {
 .error {
   color: var(--error);
 }
+
+/* Property workspace (front desk, reservations, guests) */
+.tabs {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin: 12px 0 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+button.tab {
+  background: transparent;
+  color: var(--muted);
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 8px 12px;
+}
+
+button.tab--active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+.columns {
+  display: grid;
+  gap: 24px;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+}
+
+.filters {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: flex-end;
+}
+
+.field--inline {
+  max-width: 220px;
+}
+
+.kv {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 16px;
+  margin: 0;
+}
+
+.kv dt {
+  color: var(--muted);
+}
+
+.kv dd {
+  margin: 0;
+}
+
+ul.plain {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0;
+  display: grid;
+  gap: 6px;
+}
+
+.badge--confirmed,
+.badge--in_house,
+.badge--granted {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+
+.badge--cancelled,
+.badge--no_show,
+.badge--withdrawn,
+.badge--merged,
+.badge--erased {
+  color: var(--error);
+  border-color: var(--error);
+}
+
+.badge--checked_out {
+  color: var(--muted);
+}

@@ -62,9 +62,13 @@ powershell -ExecutionPolicy Bypass -File tools/local/stop-all.ps1
 
 `node tools/local/demo-workflow.mjs` runs the same workflow through the two web apps' proxies.
 
+`node tools/local/seed-hotel.mjs <hotel admin user name>` loads test data into that user's first property
+(room types, rooms, rates, guests, reservations) through the public API.
+
 `node tools/local/browser-check.mjs` drives both web apps in a headless Chromium-family browser
 (Chrome, Chromium or Edge from their standard locations, or `HOS_BROWSER`): PKCE sign-in, no token in
-browser storage, operator re-prompt, MFA refusal, sign-out, hotel workspace, silent re-sign-in. It
+browser storage, operator re-prompt, MFA refusal, sign-out, hotel workspace, silent re-sign-in, then the hotel journey: front desk, availability,
+booking, room assignment, check-in, check-out and the guest's stay history. It
 provisions its own organization and exits non-zero on any failure (screenshots in `.local/browser-check/`).
 
 `start-all.ps1` refuses to start while any of the stack's ports is in use; `stop-all.ps1` stops the

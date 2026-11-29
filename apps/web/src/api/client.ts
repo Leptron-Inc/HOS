@@ -17,6 +17,8 @@ export interface ApiOptions {
   readonly token: string;
   readonly method?: 'GET' | 'POST' | 'PUT' | 'PATCH';
   readonly body?: unknown;
+  /** The resource version for conditional updates (If-Match, E-19). */
+  readonly ifMatch?: number;
 }
 
 export async function apiFetch<T>(baseUrl: string, path: string, options: ApiOptions): Promise<T> {
@@ -27,6 +29,7 @@ export async function apiFetch<T>(baseUrl: string, path: string, options: ApiOpt
   };
   if (options.body !== undefined) headers['content-type'] = 'application/json';
   if (method !== 'GET') headers['idempotency-key'] = crypto.randomUUID();
+  if (options.ifMatch !== undefined) headers['if-match'] = `"${options.ifMatch}"`;
   const response = await fetch(`${baseUrl}${path}`, {
     method,
     headers,

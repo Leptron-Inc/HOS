@@ -171,6 +171,15 @@ export class ReservationsController {
     );
   }
 
+  @Get('reservations/:reservationId/available-rooms')
+  @TenantRoute('property')
+  async availableRooms(
+    @Param('propertyId') propertyId: string,
+    @Param('reservationId') id: string,
+  ) {
+    return { data: await this.services.reservations.availableRooms(propertyId, id) };
+  }
+
   @Post('reservations/:reservationId/check-in')
   @TenantRoute('property')
   async checkIn(

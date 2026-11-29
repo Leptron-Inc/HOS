@@ -652,6 +652,37 @@ export class ReservationService {
     return reservationView(updated);
   }
 
+  /** Rooms of the reservation's type that are free for every remaining night of its stay. */
+  async availableRooms(propertyId: string, id: string): Promise<{ id: string; number: string }[]> {
+    requirePermission('reservation:read', { propertyId });
+    const today = await this.today(propertyId);
+    const r = await this.tx((tx) => this.load(tx, propertyId, id));
+    const rooms = await this.inventory.activeRoomsOfType(propertyId, r.room_type_id);
+    const from = r.status === 'in_house' && today > r.arrival ? today : r.arrival;
+    const nights = datesBetween(from, r.departure);
+    if (rooms.length === 0 || nights.length === 0) return [];
+    const taken = await this.tx((tx) =>
+      tx.db
+        .selectFrom('app.res_room_night')
+        .select(['room_id'])
+        .distinct()
+        .where('organization_id', '=', tx.context.tenant.organizationId)
+        .where('property_id', '=', propertyId)
+        .where(
+          'room_id',
+          'in',
+          rooms.map((room) => room.id),
+        )
+        .where('stay_date', 'in', nights)
+        .where('reservation_id', '<>', id)
+        .execute(),
+    );
+    const busy = new Set(taken.map((t) => t.room_id));
+    return rooms
+      .filter((room) => !busy.has(room.id))
+      .map((room) => ({ id: room.id, number: room.number }));
+  }
+
   async checkIn(propertyId: string, id: string, expectedVersion: number): Promise<ReservationView> {
     requirePermission('reservation:stay:manage', { propertyId });
     const today = await this.today(propertyId);

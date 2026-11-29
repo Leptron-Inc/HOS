@@ -74,6 +74,15 @@ if (demo.status !== 0) {
 const propertyName = /properties: (.+?) \(/.exec(demo.stdout)?.[1];
 if (!propertyName) throw new Error('could not read the provisioned property name');
 
+// Seeded hotel data for the reservation journey (room types, rates, guests, reservations).
+const seed = spawnSync(process.execPath, [join(root, 'tools/local/seed-hotel.mjs'), HOTEL_ADMIN], {
+  encoding: 'utf8',
+});
+if (seed.status !== 0) {
+  console.error(seed.stdout, seed.stderr);
+  throw new Error('seed-hotel failed');
+}
+
 // 2. Browser.
 const profile = mkdtempSync(join(tmpdir(), 'hos-browser-check-'));
 const PORT = 9300 + Math.floor(Math.random() * 500);
@@ -140,6 +149,24 @@ const waitFor = async (expression, what, timeout = 15_000) => {
   throw new Error(`timed out waiting for: ${what}`);
 };
 const hasText = (t) => `document.body.innerText.includes(${JSON.stringify(t)})`;
+const setField = (label, value) =>
+  evaluate(`(() => {
+    const l = [...document.querySelectorAll('label')].find((x) => x.textContent.trim().startsWith(${JSON.stringify(label)}));
+    if (!l) throw new Error('no field ' + ${JSON.stringify(label)});
+    const el = l.querySelector('input, select');
+    const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, ${JSON.stringify(value)});
+    el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
+    return true;
+  })()`);
+const clickButtonStarting = (prefix) =>
+  evaluate(
+    `(() => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim().startsWith(${JSON.stringify(prefix)})); if (!b) throw new Error('no button ' + ${JSON.stringify(prefix)}); b.click(); return true; })()`,
+  );
+const firstRoomOption = () =>
+  evaluate(
+    `(() => { const l = [...document.querySelectorAll('label')].find((x) => x.textContent.trim().startsWith('Assign room')); const o = l && [...l.querySelectorAll('option')].find((x) => x.value !== ''); return o ? o.value : ''; })()`,
+  );
 const clickButton = (label) =>
   evaluate(
     `(() => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === ${JSON.stringify(label)}); if (!b) throw new Error('no button ${label}'); b.click(); return true; })()`,
@@ -227,6 +254,86 @@ try {
   await clickButton('Sign in');
   await check('while the provider session lasts, sign-in completes without a prompt', () =>
     waitFor(hasText(propertyName), 'silent sign-in'),
+  );
+
+  // The reservation journey through the hotel workspace (seeded data; every value from the API).
+  const today = new Date().toISOString().slice(0, 10);
+  const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+  await check('front desk lists the seeded arrival and in-house guest', async () => {
+    await waitFor(hasText('Arrivals (1)'), 'arrivals list');
+    await waitFor(hasText('In house (1)'), 'in-house list');
+  });
+  await clickButton('New reservation');
+  await waitFor(
+    `!!document.querySelector('form[aria-label="Availability search"]')`,
+    'availability form',
+  );
+  await setField('Arrival', today);
+  await setField('Departure', tomorrow);
+  await setField('Adults', '2');
+  await clickButton('Search availability');
+  await check('availability search shows bookable room types with prices', () =>
+    waitFor(hasText('Select Harbour Suite'), 'suite bookable'),
+  );
+  await clickButton('Select Harbour Suite');
+  await setField('Find a guest (name)', 'Tanaka');
+  await clickButton('Find');
+  await waitFor(
+    `[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Mei Tanaka')`,
+    'guest found',
+  );
+  await clickButton('Mei Tanaka');
+  await clickButtonStarting('Book Harbour Suite');
+  await check('booking confirms the reservation (hold committed, then confirmed)', () =>
+    waitFor(
+      `/Reservation [A-HJ-NP-Z2-9]{8}/.test(document.body.innerText) && ${hasText('confirmed')}`,
+      'confirmed reservation',
+    ),
+  );
+  const room = await firstRoomOption();
+  if (!room) throw new Error('no free suite to assign');
+  await setField('Assign room', room);
+  await clickButton('Assign');
+  await check('a room is assigned', () => waitFor(`!${hasText('not assigned')}`, 'room assigned'));
+  await clickButton('Check in');
+  await check('check-in moves the reservation in house', () =>
+    waitFor(hasText('in house'), 'in house'),
+  );
+  await clickButton('Check out');
+  await check('check-out completes the stay', () => waitFor(hasText('checked out'), 'checked out'));
+  // Stay history is a read copy built from reservation events by the worker (eventually consistent):
+  // reopen the guest until the copy reflects the check-out.
+  await check(
+    'the guest profile shows the checked-out stay (built from reservation events)',
+    async () => {
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        await clickButton('Guests');
+        await waitFor(
+          `!!document.querySelector('form[aria-label="Guest search"]')`,
+          'guest search',
+        );
+        await setField('Name', 'Tanaka');
+        await clickButton('Search guests');
+        await waitFor(
+          `[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Mei Tanaka')`,
+          'guest listed',
+        );
+        await clickButton('Mei Tanaka');
+        await waitFor(
+          `!!document.querySelector('table[aria-label="Stay history"]')`,
+          'stay history',
+        );
+        if (
+          await evaluate(
+            `[...document.querySelectorAll('table[aria-label="Stay history"] td')].some((td) => td.textContent.includes('checked out'))`,
+          )
+        )
+          return;
+        await sleep(1000);
+      }
+      await shot('FAILED-stay_history');
+      throw new Error('stay history never showed the check-out');
+    },
   );
 } catch {
   /* reported above */

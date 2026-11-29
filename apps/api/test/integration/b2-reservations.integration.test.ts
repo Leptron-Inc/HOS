@@ -110,7 +110,8 @@ function serviceWith(holds: Partial<HoldService>): ReservationService {
   const real = services.holds;
   const proxy = new Proxy(real, {
     get: (target, prop, receiver): unknown =>
-      (holds as Record<PropertyKey, unknown>)[prop] ?? (Reflect.get(target, prop, receiver) as unknown),
+      (holds as Record<PropertyKey, unknown>)[prop] ??
+      (Reflect.get(target, prop, receiver) as unknown),
   });
   return new ReservationService(
     services.tenantDb,
@@ -353,6 +354,15 @@ describe('Invariants under concurrency', () => {
     ]);
     expect([ax.status, ay.status].sort()).toEqual([200, 409]);
     const loser = ax.status === 409 ? ax : ay;
+    const loserId = ax.status === 409 ? x.body.id : y.body.id;
+    const free = await call<{ data: { id: string; number: string }[] }>(
+      h,
+      'GET',
+      `${base()}/reservations/${loserId}/available-rooms`,
+      { token: adminA },
+    );
+    expect(free.body.data.map((r) => r.id)).not.toContain(rooms.STD2);
+    expect(free.body.data.length).toBeGreaterThan(0);
     expect(loser.body.code).toBe('reservation.room_unavailable');
     const wrongType = await act(
       y.body.id,

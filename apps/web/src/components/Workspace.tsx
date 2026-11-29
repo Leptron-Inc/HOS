@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ApiError, apiFetch } from '../api/client';
+import { PropertyWorkspace } from './PropertyWorkspace';
 
 interface Organization {
   readonly id: string;
@@ -195,6 +196,16 @@ export function Workspace(props: { readonly baseUrl: string; readonly token: str
             </table>
           )}
         </section>
+      )}
+      {organization !== null && propertyId !== null && (
+        <PropertyWorkspace
+          key={propertyId}
+          baseUrl={baseUrl}
+          token={token}
+          organizationId={organization.id}
+          propertyId={propertyId}
+          propertyName={properties.find((p) => p.id === propertyId)?.display_name ?? ''}
+        />
       )}
       {configuration !== null && (
         <section className="panel" aria-labelledby="config-heading">
