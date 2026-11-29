@@ -60,6 +60,7 @@ export const CONSUMER_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'crm.data_request_erasure': ['crm:guest:write'],
   'crm.reservation_stays': ['crm:guest:write'],
   'reservation.guest_merged': ['reservation:modify'],
+  'folio.payments': ['folio:read'],
   'security.data_request_completion': ['compliance:data_request:process'],
 };
 

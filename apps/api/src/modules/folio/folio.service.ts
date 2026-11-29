@@ -189,6 +189,8 @@ export class FolioService {
         const original = await this.posting(tx, folio, postingId);
         if (original.kind === 'reversal' || original.kind === 'transfer_out')
           throw new StateConflictError('folio.correction_not_reversible');
+        if (original.kind === 'payment' || original.kind === 'refund')
+          throw new StateConflictError('folio.payment_corrected_in_m5');
         const reversal = await this.correct(() =>
           this.insert(tx, folio, {
             kind: 'reversal',
@@ -226,7 +228,12 @@ export class FolioService {
         if (source.currency !== target.currency)
           throw new StateConflictError('folio.currency_mismatch');
         const original = await this.posting(tx, source, postingId);
-        if (original.kind === 'reversal' || original.kind === 'transfer_out')
+        if (
+          original.kind === 'reversal' ||
+          original.kind === 'transfer_out' ||
+          original.kind === 'payment' ||
+          original.kind === 'refund'
+        )
           throw new StateConflictError('folio.correction_not_transferable');
         const group = uuidv7();
         const out = await this.correct(() =>
@@ -296,6 +303,75 @@ export class FolioService {
       );
       return this.viewIn(tx, closed);
     });
+  }
+
+  // ---------------------------------------------------------------- internal interface for M5
+
+  /** The folio facts M5 needs to take a payment (no staff permission: M5 authorizes). */
+  async facts(
+    propertyId: string,
+    folioId: string,
+  ): Promise<{
+    id: string;
+    reservation_id: string;
+    currency: string;
+    status: 'open' | 'closed';
+  } | null> {
+    return this.tx(async (tx) => {
+      const f = await tx.db
+        .selectFrom('app.fol_folio')
+        .select(['id', 'reservation_id', 'currency', 'status'])
+        .where('organization_id', '=', tx.context.tenant.organizationId)
+        .where('property_id', '=', propertyId)
+        .where('id', '=', folioId)
+        .executeTakeFirst();
+      return f ?? null;
+    });
+  }
+
+  /**
+   * Consumer step for payment.captured and payment.refunded (module map §6.1): a payment posting
+   * (negative) or refund posting (positive), idempotent by payment or refund ID. Payment facts are
+   * recorded even on a closed folio: a refund after closing must still appear.
+   */
+  async recordPaymentPosting(
+    tx: Tx,
+    p: {
+      folio_id: string;
+      kind: 'payment' | 'refund';
+      source_id: string;
+      amount: string;
+      currency: string;
+      description: string;
+    },
+  ): Promise<void> {
+    const folio = await tx.db
+      .selectFrom('app.fol_folio')
+      .selectAll()
+      .where('organization_id', '=', tx.context.tenant.organizationId)
+      .where('id', '=', p.folio_id)
+      .executeTakeFirst();
+    if (folio === undefined) return;
+    const inserted = await tx.db
+      .insertInto('app.fol_posting')
+      .values({
+        id: uuidv7(),
+        organization_id: tx.context.tenant.organizationId,
+        property_id: folio.property_id,
+        folio_id: folio.id,
+        kind: p.kind,
+        description: p.description,
+        amount: p.kind === 'payment' ? fromScaled(-toScaled(p.amount)) : p.amount,
+        currency: p.currency,
+        business_date: new Date().toISOString().slice(0, 10),
+        source: 'automatic',
+        source_ref: `${p.kind}:${p.source_id}`,
+        created_by: tx.context.actor.id,
+      })
+      .onConflict((oc) => oc.columns(['organization_id', 'folio_id', 'source_ref']).doNothing())
+      .returningAll()
+      .executeTakeFirst();
+    if (inserted !== undefined) await this.recordPosting(tx, folio, inserted, PostingCreated);
   }
 
   // ---------------------------------------------------------------- internals
@@ -520,11 +596,13 @@ export class FolioService {
     );
     let charges = 0n;
     let allowances = 0n;
+    let payments = 0n;
     let total = 0n;
     for (const p of postings) {
       const amount = toScaled(p.amount);
       total += amount;
       if (p.kind === 'allowance') allowances += amount;
+      else if (p.kind === 'payment' || p.kind === 'refund') payments += amount;
       else charges += amount; // charges net of their reversals and transfers
     }
     return {
@@ -538,7 +616,7 @@ export class FolioService {
       summary: {
         charges: fromScaled(charges),
         allowances: fromScaled(allowances),
-        payments: '0.0000',
+        payments: fromScaled(payments),
         balance: fromScaled(total),
       },
     };

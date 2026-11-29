@@ -11,6 +11,7 @@ import { INVENTORY_MANIFEST } from './modules/inventory/inventory.manifest.js';
 import { CRM_MANIFEST } from './modules/crm/crm.manifest.js';
 import { RESERVATION_MANIFEST } from './modules/reservation/reservation.manifest.js';
 import { FOLIO_MANIFEST } from './modules/folio/folio.manifest.js';
+import { PAYMENT_MANIFEST } from './modules/payment/payment.manifest.js';
 
 /** Every table manifest in the cell; the catalog test compares this with the database (B-06, H-MIG-04). */
 export const ALL_MANIFESTS: readonly ModuleManifest[] = [
@@ -25,6 +26,7 @@ export const ALL_MANIFESTS: readonly ModuleManifest[] = [
   CRM_MANIFEST,
   RESERVATION_MANIFEST,
   FOLIO_MANIFEST,
+  PAYMENT_MANIFEST,
   AUDIT_KERNEL_MANIFEST,
   EVENTING_KERNEL_MANIFEST,
 ];

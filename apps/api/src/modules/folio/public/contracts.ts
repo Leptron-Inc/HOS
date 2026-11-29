@@ -68,7 +68,14 @@ export const FolioClosed = defineEvent({
 export interface PostingView {
   readonly id: string;
   readonly kind:
-    'room_charge' | 'charge' | 'allowance' | 'reversal' | 'transfer_out' | 'transfer_in';
+    | 'room_charge'
+    | 'charge'
+    | 'allowance'
+    | 'reversal'
+    | 'transfer_out'
+    | 'transfer_in'
+    | 'payment'
+    | 'refund';
   readonly description: string;
   readonly amount: string;
   readonly currency: string;

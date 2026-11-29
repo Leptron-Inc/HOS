@@ -24,6 +24,7 @@ export const PRIVILEGED_PERMISSIONS: ReadonlySet<string> = new Set([
   'crm:guest:merge',
   'folio:posting:adjust',
   'folio:transfer',
+  'payment:refund',
 ]);
 
 export function isPrivilegedPermission(permission: string): boolean {

@@ -73,7 +73,14 @@ export const FOLIO_MANIFEST: ModuleManifest = {
 };
 
 export type PostingKind =
-  'room_charge' | 'charge' | 'allowance' | 'reversal' | 'transfer_out' | 'transfer_in';
+  | 'room_charge'
+  | 'charge'
+  | 'allowance'
+  | 'reversal'
+  | 'transfer_out'
+  | 'transfer_in'
+  | 'payment'
+  | 'refund';
 
 export interface FolioTables {
   'app.fol_folio': {

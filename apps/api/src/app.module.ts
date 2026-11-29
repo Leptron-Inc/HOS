@@ -28,6 +28,7 @@ import { InventoryController } from './platform/http/controllers/inventory.contr
 import { GuestsController } from './platform/http/controllers/guests.controller.js';
 import { ReservationsController } from './platform/http/controllers/reservations.controller.js';
 import { FoliosController } from './platform/http/controllers/folios.controller.js';
+import { PaymentsController } from './platform/http/controllers/payments.controller.js';
 import { ProblemFilter } from './platform/http/problem.filter.js';
 import { RequestPipelineInterceptor } from './platform/http/request-pipeline.interceptor.js';
 import { RouteScopeCheck } from './platform/http/route-scope.check.js';
@@ -77,6 +78,7 @@ export class AppModule {
         GuestsController,
         ReservationsController,
         FoliosController,
+        PaymentsController,
       ],
       providers: [
         { provide: PlatformServices, useValue: services },

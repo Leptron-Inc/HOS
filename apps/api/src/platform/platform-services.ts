@@ -37,6 +37,13 @@ import { CRM_MANIFEST, type CrmTables } from '../modules/crm/crm.manifest.js';
 import { GuestMerged } from '../modules/crm/public/index.js';
 import { RESERVATION_EVENTS, ReservationService } from '../modules/reservation/public/index.js';
 import { FolioService } from '../modules/folio/public/index.js';
+import { FOLIO_MANIFEST, type FolioTables } from '../modules/folio/folio.manifest.js';
+import {
+  PaymentCaptured,
+  PaymentRefunded,
+  PaymentService,
+  TestPaymentProvider,
+} from '../modules/payment/public/index.js';
 import {
   RESERVATION_MANIFEST,
   type ReservationTables,
@@ -114,6 +121,9 @@ export class PlatformServices {
   readonly guests: GuestService;
   readonly reservations: ReservationService;
   readonly folios: FolioService;
+  readonly payments: PaymentService;
+  /** The local test payment provider (development and tests only; null in production). */
+  readonly testPaymentProvider: TestPaymentProvider | null;
   private readonly extraPools: pg.Pool[] = [];
 
   constructor(
@@ -295,6 +305,15 @@ export class PlatformServices {
       this.configuration,
     );
     this.folios = new FolioService(this.tenantDb, this.idempotency, this.reservations);
+    // Provider-neutral M5 (D-011, U-008 open): real gateways are added as PaymentProvider adapters.
+    // The local test provider is never available in production.
+    this.testPaymentProvider = config.nodeEnv === 'production' ? null : new TestPaymentProvider();
+    this.payments = new PaymentService(
+      this.tenantDb,
+      this.idempotency,
+      this.folios,
+      this.testPaymentProvider === null ? [] : [this.testPaymentProvider],
+    );
   }
 
   /** The provisioning identity holds exactly the provisioning permission, organization-wide (CX-15). */
@@ -403,6 +422,34 @@ export class PlatformServices {
         handle: async (envelope, tx) => {
           const p = envelope.payload as { survivor_id: string; merged_id: string };
           await this.reservations.followGuestMerge(tx, p.merged_id, p.survivor_id);
+        },
+      }),
+      // F1 records M5 payments and refunds on the folio (§6.1), idempotent by payment and refund ID.
+      defineSubscription<FolioTables>({
+        name: 'folio.payments',
+        manifest: FOLIO_MANIFEST,
+        events: [PaymentCaptured, PaymentRefunded],
+        permissions: ['folio:read'],
+        handle: async (envelope, tx) => {
+          const p = envelope.payload as {
+            payment_id: string;
+            refund_id?: string;
+            folio_id: string;
+            method: string;
+            amount: string;
+            currency: string;
+          };
+          const refund = envelope.type === 'payment.refunded';
+          await this.folios.recordPaymentPosting(tx, {
+            folio_id: p.folio_id,
+            kind: refund ? 'refund' : 'payment',
+            source_id: refund ? (p.refund_id ?? p.payment_id) : p.payment_id,
+            amount: p.amount,
+            currency: p.currency,
+            description: refund
+              ? `Refund (${p.method.replace('_', ' ')})`
+              : `Payment (${p.method.replace('_', ' ')})`,
+          });
         },
       }),
       defineSubscription<SecurityTables>({

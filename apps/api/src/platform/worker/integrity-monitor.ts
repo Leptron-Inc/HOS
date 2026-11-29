@@ -35,6 +35,8 @@ const AUDITED_HISTORIES = [
   'crm_guest_history',
   'res_reservation_history',
   'fol_folio_history',
+  'pay_payment_history',
+  'pay_refund_history',
 ] as const;
 
 const DEFINER_OWNER: readonly [RegExp, string][] = [

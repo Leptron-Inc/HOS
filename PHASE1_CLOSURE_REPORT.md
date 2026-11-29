@@ -260,3 +260,17 @@ Linux ran in throwaway containers (`hos-p1v-*`), removed afterwards. Not run: th
 - **Drafts awaiting approval** (`docs/drafts/`): Cognito evaluation, CX-16, Q-20, E-46 specification, AWS validation plan with draft IAM policies, security review package.
 - **Validation after these changes, Windows and Linux (Docker, throwaway containers), identical:** format, lint, typecheck, build, dependency rules, migration lint pass; unit api 90/90, shared 14/14, web 14/14, control-plane-web 2/2; integration api 142/142, control-plane 5/5.
 - The §3 gates remain open. Phase 1 is **not** declared complete.
+
+## 11. Release verification and boundaries (2026-11-29)
+
+**GitHub CI on pull request #1 (branch `phase1-closure`):** run 46261916854 (`3daad7d`), run 46262615332 (`546a321`) and run 46263438465 (`a19c525`) all succeeded. The last includes the new job "End-to-end (full stack, browser)": disposable PostgreSQL, identity service, cell API and worker, Control Plane, both web apps, and 16 browser checks. Every step of both jobs passed.
+**Linux (Docker, throwaway containers):** format, lint, typecheck, build, boundaries, migration lint; unit 142; integration 176 (api) and 5 (Control Plane), on the code before F1; the full-stack browser job 16/16 in a clean Linux container with Chromium. F1 onward is covered by GitHub CI (Linux).
+
+| Category | Items |
+|---|---|
+| **Verified and complete (local, Linux, GitHub CI)** | P1–P8 platform foundation and closure items A–D; Control Plane provisioning (minimal, contract draft); PKCE sign-in with the development provider; B1 inventory and holds; B3 guest profiles; B2 reservations; hotel workspace; F1 folios; M5 payments with offline methods and the local test provider; 189 integration and 98 API unit tests; full-stack browser journey |
+| **Implemented, externally unverified** | S3+KMS, SQS FIFO, Secrets Manager, CloudWatch and OTLP adapters (local doubles only); Cognito configuration preset and claim checks (no user pool tested); Razorpay adapter (local HTTP double only); OpenTofu definitions (`tofu validate` only, never applied) |
+| **Not implemented** | E-46 items 1–3 (break-glass, protected database logs, CloudTrail); production infrastructure and deployment pipeline; P4 webhook intake for payment providers; settlement reconciliation; taxes (F6), invoices (F2); housekeeping (O2, next) |
+| **Production blockers** | Founder approvals: identity provider record (D-021), AWS validation spend (D-025), launch payment gateway (U-008), specification drafts and their business-rule defaults; AWS validation of RDS and the adapters; real MFA with the chosen provider; independent security review; merge of pull request #1 after review |
+
+Phase 1 is **not** declared complete: the production blockers above remain.
