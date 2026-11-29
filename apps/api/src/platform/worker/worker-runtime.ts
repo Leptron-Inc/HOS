@@ -62,6 +62,11 @@ export const CONSUMER_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'reservation.guest_merged': ['reservation:modify'],
   'folio.payments': ['folio:read'],
   'housekeeping.checkouts': ['housekeeping:task:assign'],
+  'reports.stays': ['report:model:build'],
+  'reports.postings': ['report:model:build'],
+  'reports.payments': ['report:model:build'],
+  'reports.housekeeping': ['report:model:build'],
+  'reports.guests': ['report:model:build'],
   'security.data_request_completion': ['compliance:data_request:process'],
 };
 

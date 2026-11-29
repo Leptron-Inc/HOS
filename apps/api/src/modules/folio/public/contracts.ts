@@ -38,6 +38,10 @@ const postingEvent = z.strictObject({
   kind: z.string(),
   amount: z.string(),
   currency: z.string(),
+  /** Additive (v1-compatible, M9): the posting's business date. */
+  business_date: z.string().optional(),
+  /** Additive (v1-compatible, M9): for a reversal, the kind of the posting it reverses. */
+  corrected_kind: z.string().optional(),
 });
 export const PostingCreated = defineEvent({
   type: 'folio.posting.created',

@@ -42,7 +42,11 @@ const optional = {
   notes: text(2000).nullable().optional(),
   preferences: preferences().optional(),
 };
-const Create = z.strictObject({ given_name: text(100), family_name: text(100), ...optional });
+export const GuestCreate = z.strictObject({
+  given_name: text(100),
+  family_name: text(100),
+  ...optional,
+});
 const Update = z.strictObject({
   given_name: text(100).optional(),
   family_name: text(100).optional(),
@@ -104,7 +108,7 @@ export class GuestsController {
   ) {
     return sendWrite(
       response,
-      await this.services.guests.create(parse(Create, body), idempotentRequest(request)),
+      await this.services.guests.create(parse(GuestCreate, body), idempotentRequest(request)),
     );
   }
 

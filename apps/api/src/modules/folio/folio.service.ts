@@ -83,6 +83,30 @@ export class FolioService {
     return this.view(propertyId, folio.id);
   }
 
+  /**
+   * Internal interface for O1: the folio balance of a checked-in reservation, with due room nights
+   * posted first. No staff permission: O1 authorizes. Null before check-in.
+   */
+  async balanceFor(
+    propertyId: string,
+    reservationId: string,
+  ): Promise<{
+    folio_id: string;
+    currency: string;
+    balance: string;
+    status: 'open' | 'closed';
+  } | null> {
+    const folio = await this.postDueRoomCharges(propertyId, reservationId);
+    if (folio === null) return null;
+    const view = await this.view(propertyId, folio.id);
+    return {
+      folio_id: view.id,
+      currency: view.currency,
+      balance: view.summary.balance,
+      status: view.status,
+    };
+  }
+
   async get(propertyId: string, folioId: string): Promise<FolioView> {
     requirePermission('folio:read', { propertyId });
     return this.view(propertyId, folioId);
@@ -201,7 +225,7 @@ export class FolioService {
             transferGroup: null,
           }),
         );
-        await this.recordPosting(tx, folio, reversal, PostingReversed);
+        await this.recordPosting(tx, folio, reversal, PostingReversed, original.kind);
         return { status: 201, headers: {}, body: postingView(reversal, false) };
       }),
     );
@@ -492,6 +516,7 @@ export class FolioService {
     folio: FolioRow,
     posting: PostingRow,
     event: typeof PostingCreated | null,
+    correctedKind?: string,
   ): Promise<void> {
     await appendAudit(tx, FOLIO_MANIFEST, {
       table: 'app.fol_posting',
@@ -522,6 +547,8 @@ export class FolioService {
           kind: posting.kind,
           amount: posting.amount,
           currency: posting.currency,
+          business_date: posting.business_date,
+          ...(correctedKind !== undefined ? { corrected_kind: correctedKind } : {}),
         },
         { propertyId: folio.property_id },
       );

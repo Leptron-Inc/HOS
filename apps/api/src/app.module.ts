@@ -30,6 +30,8 @@ import { ReservationsController } from './platform/http/controllers/reservations
 import { FoliosController } from './platform/http/controllers/folios.controller.js';
 import { PaymentsController } from './platform/http/controllers/payments.controller.js';
 import { HousekeepingController } from './platform/http/controllers/housekeeping.controller.js';
+import { ReportsController } from './platform/http/controllers/reports.controller.js';
+import { FrontDeskController } from './platform/http/controllers/frontdesk.controller.js';
 import { ProblemFilter } from './platform/http/problem.filter.js';
 import { RequestPipelineInterceptor } from './platform/http/request-pipeline.interceptor.js';
 import { RouteScopeCheck } from './platform/http/route-scope.check.js';
@@ -81,6 +83,8 @@ export class AppModule {
         FoliosController,
         PaymentsController,
         HousekeepingController,
+        ReportsController,
+        FrontDeskController,
       ],
       providers: [
         { provide: PlatformServices, useValue: services },

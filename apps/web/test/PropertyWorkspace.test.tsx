@@ -48,8 +48,7 @@ describe('Property workspace', () => {
               { id: PLAN, code: 'BAR', name: 'Best available', currency: 'INR', status: 'active' },
             ],
           });
-        if (url.startsWith(`${prefix}/front-desk`))
-          return json({ date: '2027-05-01', arrivals: [], departures: [], in_house: [] });
+        if (url.startsWith(`${prefix}/front-desk`)) return json({ date: '2027-05-01', data: [] });
         if (url.startsWith(`${prefix}/availability`))
           return json({
             data: [

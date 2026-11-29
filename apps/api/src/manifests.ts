@@ -13,6 +13,8 @@ import { RESERVATION_MANIFEST } from './modules/reservation/reservation.manifest
 import { FOLIO_MANIFEST } from './modules/folio/folio.manifest.js';
 import { PAYMENT_MANIFEST } from './modules/payment/payment.manifest.js';
 import { HOUSEKEEPING_MANIFEST } from './modules/housekeeping/housekeeping.manifest.js';
+import { REPORTS_MANIFEST } from './modules/reports/reports.manifest.js';
+import { FRONTDESK_MANIFEST } from './modules/frontdesk/frontdesk.manifest.js';
 
 /** Every table manifest in the cell; the catalog test compares this with the database (B-06, H-MIG-04). */
 export const ALL_MANIFESTS: readonly ModuleManifest[] = [
@@ -29,6 +31,8 @@ export const ALL_MANIFESTS: readonly ModuleManifest[] = [
   FOLIO_MANIFEST,
   PAYMENT_MANIFEST,
   HOUSEKEEPING_MANIFEST,
+  REPORTS_MANIFEST,
+  FRONTDESK_MANIFEST,
   AUDIT_KERNEL_MANIFEST,
   EVENTING_KERNEL_MANIFEST,
 ];

@@ -147,6 +147,32 @@ export class HousekeepingService {
     );
   }
 
+  // ---------------------------------------------------------------- internal interface for O1
+
+  /** Housekeeping status of rooms (a room never touched reads as clean). No staff permission: O1 authorizes. */
+  roomStatuses(propertyId: string, roomIds: readonly string[]): Promise<Map<string, RoomStatus>> {
+    return this.tx(async (tx) => {
+      const out = new Map<string, RoomStatus>(roomIds.map((id) => [id, 'clean']));
+      if (roomIds.length === 0) return out;
+      const rows = await tx.db
+        .selectFrom('app.hk_room_status')
+        .select(['room_id', 'status'])
+        .where('organization_id', '=', tx.context.tenant.organizationId)
+        .where('property_id', '=', propertyId)
+        .where('room_id', 'in', roomIds)
+        .execute();
+      for (const row of rows) out.set(row.room_id, row.status);
+      return out;
+    });
+  }
+
+  /** A guest moved out of this room: it is dirty. No staff permission: O1 authorizes the move. */
+  async markVacated(propertyId: string, roomId: string): Promise<void> {
+    await this.tx(async (tx) => {
+      await this.setStatusIn(tx, propertyId, roomId, 'dirty');
+    });
+  }
+
   // ---------------------------------------------------------------- room status
 
   async setRoomStatus(

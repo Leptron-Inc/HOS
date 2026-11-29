@@ -403,3 +403,30 @@ ul.plain {
   color: var(--ok);
   border-color: var(--ok);
 }
+
+/* Reports (M9): dashboard figures */
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0.75rem;
+  margin: 0;
+}
+.metrics > div {
+  border: 1px solid #d0d5dd;
+  border-radius: 6px;
+  padding: 0.75rem 1rem;
+}
+.metrics dt {
+  font-size: 0.85rem;
+  color: #667085;
+}
+.metrics dd {
+  margin: 0.25rem 0 0;
+  font-size: 1.35rem;
+  font-weight: 600;
+}
+.metrics small {
+  font-size: 0.8rem;
+  font-weight: 400;
+  color: #667085;
+}

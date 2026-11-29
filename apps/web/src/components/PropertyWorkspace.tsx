@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { ApiError, apiFetch } from '../api/client';
 import { FolioPanel } from './FolioPanel';
+import { FrontDeskPanel } from './FrontDeskPanel';
 import { HousekeepingPanel } from './HousekeepingPanel';
+import { ReportsPanel } from './ReportsPanel';
 
 /**
  * Hotel staff workspace for one property: front desk, reservations, new reservation (availability →
@@ -81,7 +83,7 @@ interface Guest {
   readonly merged_into: string | null;
   readonly version: number;
 }
-type Tab = 'desk' | 'reservations' | 'new' | 'guests' | 'housekeeping';
+type Tab = 'desk' | 'reservations' | 'new' | 'guests' | 'housekeeping' | 'reports';
 
 const describe = (e: unknown) =>
   e instanceof ApiError ? `${e.code} (${e.status})` : 'The API could not be reached.';
@@ -171,7 +173,10 @@ function PropertyWorkspaceFor(props: Ctx & { readonly propertyName: string }) {
     );
   else if (guestId !== null)
     body = <GuestDetail ctx={ctx} id={guestId} open={open} back={() => setGuestId(null)} />;
-  else if (tab === 'desk') body = <FrontDesk ctx={ctx} typeName={typeName} open={open} />;
+  else if (tab === 'desk')
+    body = (
+      <FrontDeskPanel {...ctx} roomTypes={data.roomTypes} ratePlans={data.ratePlans} open={open} />
+    );
   else if (tab === 'reservations')
     body = <Reservations ctx={ctx} typeName={typeName} open={open} />;
   else if (tab === 'new')
@@ -184,6 +189,7 @@ function PropertyWorkspaceFor(props: Ctx & { readonly propertyName: string }) {
       />
     );
   else if (tab === 'housekeeping') body = <HousekeepingPanel {...ctx} />;
+  else if (tab === 'reports') body = <ReportsPanel {...ctx} />;
   else body = <Guests ctx={ctx} openGuest={openGuest} />;
   return (
     <section className="panel" aria-labelledby="property-heading">
@@ -196,6 +202,7 @@ function PropertyWorkspaceFor(props: Ctx & { readonly propertyName: string }) {
             ['new', 'New reservation'],
             ['guests', 'Guests'],
             ['housekeeping', 'Housekeeping'],
+            ['reports', 'Reports'],
           ] as const
         ).map(([key, label]) => (
           <button
@@ -255,71 +262,6 @@ function ReservationTable(props: {
         ))}
       </tbody>
     </table>
-  );
-}
-
-function FrontDesk(props: {
-  ctx: Ctx;
-  typeName: (id: string) => string;
-  open: (id: string) => void;
-}) {
-  const { ctx } = props;
-  const [date, setDate] = useState(ctx.businessDate);
-  const [lists, setLists] = useState<{
-    arrivals: Reservation[];
-    departures: Reservation[];
-    in_house: Reservation[];
-  } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    setError(null);
-    apiFetch<{ arrivals: Reservation[]; departures: Reservation[]; in_house: Reservation[] }>(
-      ctx.baseUrl,
-      `/v1/organizations/${ctx.organizationId}/properties/${ctx.propertyId}/front-desk?date=${date}`,
-      { token: ctx.token },
-    )
-      .then(setLists)
-      .catch((e: unknown) => setError(describe(e)));
-  }, [ctx, date]);
-  return (
-    <div>
-      <label className="field field--inline">
-        Date
-        <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-      </label>
-      <Problem text={error} />
-      {lists !== null && (
-        <div className="columns">
-          <div>
-            <h2>Arrivals ({lists.arrivals.length})</h2>
-            <ReservationTable
-              rows={lists.arrivals}
-              typeName={props.typeName}
-              open={props.open}
-              empty="No arrivals."
-            />
-          </div>
-          <div>
-            <h2>Departures ({lists.departures.length})</h2>
-            <ReservationTable
-              rows={lists.departures}
-              typeName={props.typeName}
-              open={props.open}
-              empty="No departures."
-            />
-          </div>
-          <div>
-            <h2>In house ({lists.in_house.length})</h2>
-            <ReservationTable
-              rows={lists.in_house}
-              typeName={props.typeName}
-              open={props.open}
-              empty="Nobody in house."
-            />
-          </div>
-        </div>
-      )}
-    </div>
   );
 }
 

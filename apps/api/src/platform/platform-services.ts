@@ -34,10 +34,17 @@ import { ConfigurationService } from '../modules/configuration/public/index.js';
 import { HoldService, InventoryService } from '../modules/inventory/public/index.js';
 import { GuestService } from '../modules/crm/public/index.js';
 import { CRM_MANIFEST, type CrmTables } from '../modules/crm/crm.manifest.js';
-import { GuestMerged } from '../modules/crm/public/index.js';
+import { GuestCreated, GuestMerged } from '../modules/crm/public/index.js';
 import { RESERVATION_EVENTS, ReservationService } from '../modules/reservation/public/index.js';
-import { FolioService } from '../modules/folio/public/index.js';
-import { HousekeepingService } from '../modules/housekeeping/public/index.js';
+import { FolioService, PostingCreated, PostingReversed } from '../modules/folio/public/index.js';
+import {
+  HousekeepingService,
+  InspectionCompleted,
+  TaskCompleted,
+} from '../modules/housekeeping/public/index.js';
+import { ReportsService } from '../modules/reports/public/index.js';
+import { FrontDeskService } from '../modules/frontdesk/public/index.js';
+import { REPORTS_MANIFEST, type ReportsTables } from '../modules/reports/reports.manifest.js';
 import {
   HOUSEKEEPING_MANIFEST,
   type HousekeepingTables,
@@ -129,6 +136,8 @@ export class PlatformServices {
   readonly folios: FolioService;
   readonly payments: PaymentService;
   readonly housekeeping: HousekeepingService;
+  readonly reports: ReportsService;
+  readonly frontDesk: FrontDeskService;
   /** The local test payment provider (development and tests only; null in production). */
   readonly testPaymentProvider: TestPaymentProvider | null;
   private readonly extraPools: pg.Pool[] = [];
@@ -313,6 +322,22 @@ export class PlatformServices {
     );
     this.folios = new FolioService(this.tenantDb, this.idempotency, this.reservations);
     this.housekeeping = new HousekeepingService(this.tenantDb, this.inventory, this.reservations);
+    this.frontDesk = new FrontDeskService(
+      this.tenantDb,
+      this.inventory,
+      this.reservations,
+      this.guests,
+      this.folios,
+      this.housekeeping,
+    );
+    this.reports = new ReportsService(
+      this.tenantDb,
+      this.idempotency,
+      this.inventory,
+      this.reservations,
+      this.housekeeping,
+      this.configuration,
+    );
     // Provider-neutral M5 (D-011, U-008 open): real gateways are added as PaymentProvider adapters.
     // The local test provider is never available in production.
     this.testPaymentProvider = config.nodeEnv === 'production' ? null : new TestPaymentProvider();
@@ -481,6 +506,88 @@ export class PlatformServices {
               assigned_room_id: p.assigned_room_id ?? null,
             },
             p.business_date ?? envelope.occurred_at.slice(0, 10),
+          );
+        },
+      }),
+      // M9: read models built from events (module map M9 "Consumes"); never a source of truth (MM-10).
+      defineSubscription<ReportsTables>({
+        name: 'reports.stays',
+        manifest: REPORTS_MANIFEST,
+        events: RESERVATION_EVENTS,
+        permissions: ['report:model:build'],
+        handle: async (envelope, tx) => {
+          await this.reports.onStay(
+            tx,
+            envelope.payload as Parameters<ReportsService['onStay']>[1],
+          );
+        },
+      }),
+      defineSubscription<ReportsTables>({
+        name: 'reports.postings',
+        manifest: REPORTS_MANIFEST,
+        events: [PostingCreated, PostingReversed],
+        permissions: ['report:model:build'],
+        handle: async (envelope, tx) => {
+          if (envelope.property_id === null) return;
+          await this.reports.onPosting(
+            tx,
+            envelope.payload as Parameters<ReportsService['onPosting']>[1],
+            envelope.property_id,
+            envelope.occurred_at,
+          );
+        },
+      }),
+      defineSubscription<ReportsTables>({
+        name: 'reports.payments',
+        manifest: REPORTS_MANIFEST,
+        events: [PaymentCaptured, PaymentRefunded],
+        permissions: ['report:model:build'],
+        handle: async (envelope, tx) => {
+          if (envelope.property_id === null) return;
+          await this.reports.onPayment(
+            tx,
+            envelope.event_id,
+            envelope.type === 'payment.refunded' ? 'refunded' : 'captured',
+            envelope.payload as Parameters<ReportsService['onPayment']>[3],
+            envelope.property_id,
+            envelope.occurred_at,
+          );
+        },
+      }),
+      defineSubscription<ReportsTables>({
+        name: 'reports.housekeeping',
+        manifest: REPORTS_MANIFEST,
+        events: [TaskCompleted, InspectionCompleted],
+        permissions: ['report:model:build'],
+        handle: async (envelope, tx) => {
+          if (envelope.property_id === null) return;
+          const p = envelope.payload as { kind?: string; result?: 'approved' | 'rejected' };
+          const completed = envelope.type === 'housekeeping.task.completed';
+          await this.reports.onHousekeeping(
+            tx,
+            envelope.event_id,
+            completed
+              ? 'task_completed'
+              : p.result === 'approved'
+                ? 'inspection_approved'
+                : 'inspection_rejected',
+            completed ? (p.kind ?? null) : null,
+            envelope.property_id,
+            envelope.occurred_at,
+          );
+        },
+      }),
+      defineSubscription<ReportsTables>({
+        name: 'reports.guests',
+        manifest: REPORTS_MANIFEST,
+        events: [GuestCreated],
+        permissions: ['report:model:build'],
+        handle: async (envelope, tx) => {
+          await this.reports.onGuestCreated(
+            tx,
+            envelope.event_id,
+            envelope.property_id,
+            envelope.occurred_at,
           );
         },
       }),
