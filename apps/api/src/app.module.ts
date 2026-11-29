@@ -29,6 +29,7 @@ import { GuestsController } from './platform/http/controllers/guests.controller.
 import { ReservationsController } from './platform/http/controllers/reservations.controller.js';
 import { FoliosController } from './platform/http/controllers/folios.controller.js';
 import { PaymentsController } from './platform/http/controllers/payments.controller.js';
+import { HousekeepingController } from './platform/http/controllers/housekeeping.controller.js';
 import { ProblemFilter } from './platform/http/problem.filter.js';
 import { RequestPipelineInterceptor } from './platform/http/request-pipeline.interceptor.js';
 import { RouteScopeCheck } from './platform/http/route-scope.check.js';
@@ -79,6 +80,7 @@ export class AppModule {
         ReservationsController,
         FoliosController,
         PaymentsController,
+        HousekeepingController,
       ],
       providers: [
         { provide: PlatformServices, useValue: services },

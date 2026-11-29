@@ -51,6 +51,8 @@ type Snapshot = {
   departure: string;
   status: string;
   version: number;
+  assigned_room_id?: string | null | undefined;
+  business_date?: string | undefined;
 };
 
 /** Namespace for IDs derived from idempotency keys and hold attempts (stable across releases). */
@@ -106,6 +108,7 @@ const snapshot = (r: Row): Snapshot => ({
   departure: r.departure,
   status: r.status,
   version: r.version,
+  assigned_room_id: r.assigned_room_id,
 });
 
 export interface ReservationMismatch {
@@ -727,7 +730,7 @@ export class ReservationService {
           { status: 'checked_out', checked_out_at: new Date() },
           'reservation.checked_out',
         );
-        await this.publish(tx, ReservationCheckedOut, row);
+        await this.publish(tx, ReservationCheckedOut, row, today);
         return row;
       }),
     );
@@ -789,6 +792,23 @@ export class ReservationService {
   }
 
   /** The property's calendar date (P8 time zone; UTC when none is configured). */
+  /** Internal interface for O2: in-house reservations and their assigned rooms. */
+  inHouseRooms(propertyId: string): Promise<{ reservation_id: string; room_id: string }[]> {
+    return this.tx(async (tx) =>
+      (
+        await tx.db
+          .selectFrom('app.res_reservation')
+          .select(['id', 'assigned_room_id'])
+          .where('organization_id', '=', tx.context.tenant.organizationId)
+          .where('property_id', '=', propertyId)
+          .where('status', '=', 'in_house')
+          .where('assigned_room_id', 'is not', null)
+          .limit(5000)
+          .execute()
+      ).map((r) => ({ reservation_id: r.id, room_id: r.assigned_room_id ?? '' })),
+    );
+  }
+
   propertyToday(propertyId: string): Promise<string> {
     return this.today(propertyId);
   }
@@ -984,8 +1004,15 @@ export class ReservationService {
     });
   }
 
-  private async publish(tx: Tx, contract: EventContract<Snapshot>, r: Row): Promise<void> {
-    await publishEvent(tx, contract, snapshot(r), { propertyId: r.property_id });
+  private async publish(
+    tx: Tx,
+    contract: EventContract<Snapshot>,
+    r: Row,
+    businessDate?: string,
+  ): Promise<void> {
+    const payload =
+      businessDate === undefined ? snapshot(r) : { ...snapshot(r), business_date: businessDate };
+    await publishEvent(tx, contract, payload, { propertyId: r.property_id });
   }
 
   private async load(tx: Tx, propertyId: string, id: string, lock = false): Promise<Row> {

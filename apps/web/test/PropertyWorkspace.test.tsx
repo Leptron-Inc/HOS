@@ -128,6 +128,8 @@ describe('Property workspace', () => {
       vi.fn((url: string) => {
         if (url === `${prefix}/room-types`) return json({ data: [] });
         if (url === `${prefix}/rate-plans`) return json({ data: [] });
+        if (url === `${prefix}/front-desk`)
+          return json({ date: '2027-05-01', arrivals: [], departures: [], in_house: [] });
         if (url.startsWith(`${prefix}/front-desk`)) return json({ code: 'forbidden' }, 403);
         return json({ code: 'not_found' }, 404);
       }),

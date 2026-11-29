@@ -259,8 +259,6 @@ try {
   );
 
   // The reservation journey through the hotel workspace (seeded data; every value from the API).
-  const today = new Date().toISOString().slice(0, 10);
-  const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
   await check('front desk lists the seeded arrival and in-house guest', async () => {
     await waitFor(hasText('Arrivals (1)'), 'arrivals list');
     await waitFor(hasText('In house (1)'), 'in-house list');
@@ -270,8 +268,7 @@ try {
     `!!document.querySelector('form[aria-label="Availability search"]')`,
     'availability form',
   );
-  await setField('Arrival', today);
-  await setField('Departure', tomorrow);
+  // Arrival and departure default to the property's business date and the next day.
   await setField('Adults', '2');
   await clickButton('Search availability');
   await check('availability search shows bookable room types with prices', () =>
@@ -300,6 +297,22 @@ try {
   await clickButton('Check in');
   await check('check-in moves the reservation in house', () =>
     waitFor(hasText('in house'), 'in house'),
+  );
+  await check('the folio opens at check-in with the room charge', () =>
+    waitFor(
+      `!!document.querySelector('table[aria-label="Folio postings"]') && ${hasText('Room charge')}`,
+      'folio',
+    ),
+  );
+  await setField('Payment amount', '12000');
+  await setField('Reference', 'CASH-1');
+  await clickButton('Record payment');
+  await check('a cash payment settles the folio (posted from the payment event)', () =>
+    waitFor(
+      `[...document.querySelectorAll('dl.kv dd strong')].some((e) => e.textContent.trim().endsWith(' 0.00'))`,
+      'zero balance',
+      20_000,
+    ),
   );
   await clickButton('Check out');
   await check('check-out completes the stay', () => waitFor(hasText('checked out'), 'checked out'));
@@ -336,6 +349,38 @@ try {
       await shot('FAILED-stay_history');
       throw new Error('stay history never showed the check-out');
     },
+  );
+
+  await check(
+    'housekeeping: the checked-out room has a checkout task (from the event)',
+    async () => {
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        await clickButton('Front desk');
+        await clickButton('Housekeeping');
+        await waitFor(
+          `!!document.querySelector('table[aria-label="Room status"]')`,
+          'housekeeping board',
+        );
+        const shown = `[...document.querySelectorAll('table[aria-label="Housekeeping tasks"] td')].some((td) => td.textContent.startsWith('checkout'))`;
+        for (let wait = 0; wait < 20; wait += 1) {
+          if (await evaluate(shown)) return;
+          await sleep(150);
+        }
+      }
+      throw new Error('checkout task never appeared');
+    },
+  );
+  await clickButton('Complete');
+  await waitFor(
+    `[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Approve')`,
+    'approve button',
+  );
+  await clickButton('Approve');
+  await check('cleaning and inspection make the room inspected', () =>
+    waitFor(
+      `[...document.querySelectorAll('table[aria-label="Housekeeping tasks"] td')].some((td) => td.textContent.trim() === 'inspected')`,
+      'inspected task',
+    ),
   );
 } catch {
   /* reported above */

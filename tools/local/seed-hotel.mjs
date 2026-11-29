@@ -16,7 +16,11 @@ if (!subject) {
   console.error('usage: seed-hotel.mjs <hotel admin user name> [organization id] [property id]');
   process.exit(2);
 }
-const day = (offset) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+let businessDate = null; // the property's own date (its time zone), read from the API below
+const day = (offset) =>
+  new Date(Date.parse(`${businessDate}T00:00:00Z`) + offset * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
 
 async function call(method, path, token, body, ifMatch) {
   const response = await fetch(`${API}${path}`, {
@@ -52,6 +56,7 @@ const property =
   propArg ?? (await call('GET', `/v1/organizations/${org}/properties`, token)).data[0]?.id;
 if (!property) throw new Error('the organization has no property');
 const base = `/v1/organizations/${org}/properties/${property}`;
+businessDate = (await call('GET', `${base}/front-desk`, token)).date;
 
 // Room types and rooms.
 const existingTypes = (await call('GET', `${base}/room-types`, token)).data;

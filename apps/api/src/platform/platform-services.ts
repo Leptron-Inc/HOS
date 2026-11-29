@@ -37,6 +37,12 @@ import { CRM_MANIFEST, type CrmTables } from '../modules/crm/crm.manifest.js';
 import { GuestMerged } from '../modules/crm/public/index.js';
 import { RESERVATION_EVENTS, ReservationService } from '../modules/reservation/public/index.js';
 import { FolioService } from '../modules/folio/public/index.js';
+import { HousekeepingService } from '../modules/housekeeping/public/index.js';
+import {
+  HOUSEKEEPING_MANIFEST,
+  type HousekeepingTables,
+} from '../modules/housekeeping/housekeeping.manifest.js';
+import { ReservationCheckedOut } from '../modules/reservation/public/index.js';
 import { FOLIO_MANIFEST, type FolioTables } from '../modules/folio/folio.manifest.js';
 import {
   PaymentCaptured,
@@ -122,6 +128,7 @@ export class PlatformServices {
   readonly reservations: ReservationService;
   readonly folios: FolioService;
   readonly payments: PaymentService;
+  readonly housekeeping: HousekeepingService;
   /** The local test payment provider (development and tests only; null in production). */
   readonly testPaymentProvider: TestPaymentProvider | null;
   private readonly extraPools: pg.Pool[] = [];
@@ -305,6 +312,7 @@ export class PlatformServices {
       this.configuration,
     );
     this.folios = new FolioService(this.tenantDb, this.idempotency, this.reservations);
+    this.housekeeping = new HousekeepingService(this.tenantDb, this.inventory, this.reservations);
     // Provider-neutral M5 (D-011, U-008 open): real gateways are added as PaymentProvider adapters.
     // The local test provider is never available in production.
     this.testPaymentProvider = config.nodeEnv === 'production' ? null : new TestPaymentProvider();
@@ -450,6 +458,30 @@ export class PlatformServices {
               ? `Refund (${p.method.replace('_', ' ')})`
               : `Payment (${p.method.replace('_', ' ')})`,
           });
+        },
+      }),
+      // O2: a checked-out room becomes dirty with a checkout task (module map O2 "Consumes").
+      defineSubscription<HousekeepingTables>({
+        name: 'housekeeping.checkouts',
+        manifest: HOUSEKEEPING_MANIFEST,
+        events: [ReservationCheckedOut],
+        permissions: ['housekeeping:task:assign'],
+        handle: async (envelope, tx) => {
+          const p = envelope.payload as {
+            reservation_id: string;
+            property_id: string;
+            assigned_room_id?: string | null;
+            business_date?: string;
+          };
+          await this.housekeeping.onCheckedOut(
+            tx,
+            {
+              reservation_id: p.reservation_id,
+              property_id: p.property_id,
+              assigned_room_id: p.assigned_room_id ?? null,
+            },
+            p.business_date ?? envelope.occurred_at.slice(0, 10),
+          );
         },
       }),
       defineSubscription<SecurityTables>({

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { ApiError, apiFetch } from '../api/client';
+import { FolioPanel } from './FolioPanel';
+import { HousekeepingPanel } from './HousekeepingPanel';
 
 /**
  * Hotel staff workspace for one property: front desk, reservations, new reservation (availability →
@@ -11,6 +13,8 @@ interface Ctx {
   readonly token: string;
   readonly organizationId: string;
   readonly propertyId: string;
+  /** The property's current business date (its own time zone), from the API. */
+  readonly businessDate: string;
 }
 interface RoomType {
   readonly id: string;
@@ -77,11 +81,10 @@ interface Guest {
   readonly merged_into: string | null;
   readonly version: number;
 }
-type Tab = 'desk' | 'reservations' | 'new' | 'guests';
+type Tab = 'desk' | 'reservations' | 'new' | 'guests' | 'housekeeping';
 
 const describe = (e: unknown) =>
   e instanceof ApiError ? `${e.code} (${e.status})` : 'The API could not be reached.';
-const today = () => new Date().toISOString().slice(0, 10);
 const plusDays = (date: string, days: number) =>
   new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 const money = (amount: string, currency: string | null) =>
@@ -116,7 +119,26 @@ function usePropertyData(ctx: Ctx) {
   return { roomTypes, ratePlans, error, prefix };
 }
 
-export function PropertyWorkspace(props: Ctx & { readonly propertyName: string }) {
+export function PropertyWorkspace(
+  props: Omit<Ctx, 'businessDate'> & { readonly propertyName: string },
+) {
+  const [businessDate, setBusinessDate] = useState<string | null>(null);
+  const [dateError, setDateError] = useState<string | null>(null);
+  useEffect(() => {
+    apiFetch<{ date: string }>(
+      props.baseUrl,
+      `/v1/organizations/${props.organizationId}/properties/${props.propertyId}/front-desk`,
+      { token: props.token },
+    )
+      .then((d) => setBusinessDate(d.date))
+      .catch((e: unknown) => setDateError(describe(e)));
+  }, [props.baseUrl, props.token, props.organizationId, props.propertyId]);
+  if (businessDate === null)
+    return dateError === null ? <p className="muted">Loading…</p> : <Problem text={dateError} />;
+  return <PropertyWorkspaceFor {...props} businessDate={businessDate} />;
+}
+
+function PropertyWorkspaceFor(props: Ctx & { readonly propertyName: string }) {
   const ctx: Ctx = props;
   const data = usePropertyData(ctx);
   const [tab, setTab] = useState<Tab>('desk');
@@ -161,6 +183,7 @@ export function PropertyWorkspace(props: Ctx & { readonly propertyName: string }
         booked={open}
       />
     );
+  else if (tab === 'housekeeping') body = <HousekeepingPanel {...ctx} />;
   else body = <Guests ctx={ctx} openGuest={openGuest} />;
   return (
     <section className="panel" aria-labelledby="property-heading">
@@ -172,6 +195,7 @@ export function PropertyWorkspace(props: Ctx & { readonly propertyName: string }
             ['reservations', 'Reservations'],
             ['new', 'New reservation'],
             ['guests', 'Guests'],
+            ['housekeeping', 'Housekeeping'],
           ] as const
         ).map(([key, label]) => (
           <button
@@ -240,7 +264,7 @@ function FrontDesk(props: {
   open: (id: string) => void;
 }) {
   const { ctx } = props;
-  const [date, setDate] = useState(today());
+  const [date, setDate] = useState(ctx.businessDate);
   const [lists, setLists] = useState<{
     arrivals: Reservation[];
     departures: Reservation[];
@@ -372,8 +396,8 @@ function NewReservation(props: {
 }) {
   const { ctx } = props;
   const prefix = `/v1/organizations/${ctx.organizationId}/properties/${ctx.propertyId}`;
-  const [arrival, setArrival] = useState(today());
-  const [departure, setDeparture] = useState(plusDays(today(), 1));
+  const [arrival, setArrival] = useState(ctx.businessDate);
+  const [departure, setDeparture] = useState(plusDays(ctx.businessDate, 1));
   const [adults, setAdults] = useState(2);
   const [planId, setPlanId] = useState('');
   const [results, setResults] = useState<readonly Availability[] | null>(null);
@@ -794,7 +818,7 @@ function ReservationDetail(props: {
             Cancel reservation
           </button>
         )}
-        {r.status === 'confirmed' && r.arrival < today() && (
+        {r.status === 'confirmed' && r.arrival < ctx.businessDate && (
           <button
             type="button"
             className="secondary"
@@ -806,6 +830,15 @@ function ReservationDetail(props: {
         )}
       </div>
       <Problem text={error} />
+      {(r.status === 'in_house' || r.status === 'checked_out') && (
+        <FolioPanel
+          baseUrl={ctx.baseUrl}
+          token={ctx.token}
+          organizationId={ctx.organizationId}
+          propertyId={ctx.propertyId}
+          reservationId={r.id}
+        />
+      )}
     </div>
   );
 }

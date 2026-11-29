@@ -388,3 +388,18 @@ ul.plain {
 .badge--checked_out {
   color: var(--muted);
 }
+
+.badge--hk-dirty {
+  color: var(--error);
+  border-color: var(--error);
+}
+
+.badge--hk-clean {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+.badge--hk-inspected {
+  color: var(--ok);
+  border-color: var(--ok);
+}

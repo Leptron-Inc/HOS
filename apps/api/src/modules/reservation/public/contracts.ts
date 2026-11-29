@@ -39,6 +39,10 @@ export const ReservationSnapshot = z.strictObject({
   departure: z.string(),
   status: z.string(),
   version: z.number().int(),
+  /** Additive (v1-compatible): the assigned room, when one is assigned (O2 housekeeping). */
+  assigned_room_id: z.string().uuid().nullable().optional(),
+  /** Additive (v1-compatible): the property's business date of the event (check-out). */
+  business_date: z.string().optional(),
 });
 const reservationEvent = (type: string) =>
   defineEvent({ type, version: 1, schema: ReservationSnapshot });

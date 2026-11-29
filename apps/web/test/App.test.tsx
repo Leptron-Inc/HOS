@@ -33,6 +33,8 @@ describe('App shell', () => {
           return json({ id: org, display_name: 'Harbour Hotels', status: 'active', version: 1 });
         if (input === `/api/v1/organizations/${org}/properties`)
           return json({ data: [{ id: prop, display_name: 'Harbour View', status: 'active' }] });
+        if (input.includes('/front-desk'))
+          return json({ date: '2027-05-01', arrivals: [], departures: [], in_house: [] });
         if (input.endsWith('/configuration'))
           return json({
             template: { code: 'cp.property_configuration', version: 1 },
