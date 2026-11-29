@@ -95,6 +95,8 @@ const browser = spawn(
     '--window-size=1280,1400',
     '--no-first-run',
     '--no-default-browser-check',
+    // Containers often run as root, where Chromium refuses its sandbox; CI runners are not root.
+    ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []),
     'about:blank',
   ],
   { stdio: 'ignore' },

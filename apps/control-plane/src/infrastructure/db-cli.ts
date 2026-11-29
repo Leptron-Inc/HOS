@@ -87,7 +87,8 @@ async function grant(
   }
 }
 
-const [command, ...args] = process.argv.slice(2);
+// `pnpm run grant:local -- <subject> ...` passes the `--` separator through; it is not an argument.
+const [command, ...args] = process.argv.slice(2).filter((a, i) => !(a === '--' && i <= 1));
 try {
   if (command === 'setup') await setup();
   else if (command === 'migrate') await runMigrate();

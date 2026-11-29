@@ -114,7 +114,7 @@ beforeAll(async () => {
       body: { code: 'STD', name: 'Standard', max_occupancy: 2 },
     })
   ).body.id;
-  for (let i = 1; i <= 8; i += 1)
+  for (let i = 1; i <= 9; i += 1)
     roomIds.push(
       (
         await call<{ id: string }>(h, 'POST', `${base()}/rooms`, {
@@ -354,6 +354,32 @@ describe('Folios and postings', () => {
         )
       ).status,
     ).toBe(403);
+  });
+
+  it('adjustments and transfers are privileged: they need fresh MFA (charges do not)', async () => {
+    const folio = (await folioOf(await checkedIn(0, 1, 7))).body;
+    const passwordOnly = await token(h.staff, 'folio-admin-a', { mfa: false });
+    expect(
+      (await post(folio.id, { kind: 'charge', description: 'Spa', amount: '900' }, passwordOnly))
+        .status,
+    ).toBe(201);
+    const allowance = await post(
+      folio.id,
+      { kind: 'allowance', description: 'Goodwill', amount: '50', reason: 'x' },
+      passwordOnly,
+    );
+    expect(allowance.status).toBe(403);
+    expect(allowance.body.code).toBe('iam.mfa_required');
+    expect(
+      (
+        await post(folio.id, {
+          kind: 'allowance',
+          description: 'Goodwill',
+          amount: '50',
+          reason: 'x',
+        })
+      ).status,
+    ).toBe(201);
   });
 
   it('the worker posts due room nights for in-house guests without anyone opening the folio', async () => {

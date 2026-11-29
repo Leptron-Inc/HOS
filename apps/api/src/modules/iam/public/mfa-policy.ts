@@ -20,6 +20,10 @@ export const PRIVILEGED_PERMISSIONS: ReadonlySet<string> = new Set([
   'config:organization:change',
   'workflow:definition:manage',
   'workflow:dead_letter:replay',
+  // Irreversible or financial actions added with B3 and F1 (internal review 2026-11-29).
+  'crm:guest:merge',
+  'folio:posting:adjust',
+  'folio:transfer',
 ]);
 
 export function isPrivilegedPermission(permission: string): boolean {
