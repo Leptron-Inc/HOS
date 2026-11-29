@@ -24,6 +24,8 @@ const RECONCILIATION_INTERVAL_MS = 15 * 60_000;
 export const INVENTORY_JOBS = definePlatformIdentity('inventory.jobs', []);
 /** The B2 recovery and reconciliation identity (cell machine identity). */
 export const RESERVATION_JOBS = definePlatformIdentity('reservation.jobs', []);
+/** The F1 automatic room-charge posting identity (cell machine identity). */
+export const FOLIO_JOBS = definePlatformIdentity('folio.jobs', []);
 /** The P5 retention job identity (cell machine identity). */
 export const DOCUMENT_RETENTION = definePlatformIdentity('documents.retention', []);
 /**
@@ -129,6 +131,7 @@ export class WorkerRuntime {
     const steps = await this.workflowRunner.runDueInstances();
     await this.runHoldExpiry();
     await this.runReservationRecovery();
+    await this.runFolioPosting();
     if (Date.now() >= this.nextReconciliation) {
       this.nextReconciliation = Date.now() + RECONCILIATION_INTERVAL_MS;
       await this.runInventoryReconciliation();
@@ -333,18 +336,50 @@ export class WorkerRuntime {
     return mismatches;
   }
 
-  private asReservationJob<T>(organizationId: string, work: () => Promise<T>): Promise<T> {
+  /**
+   * F1 automatic posting (module map F1 "Automatic Posting"): for in-house and just checked-out
+   * reservations, opens folios and posts each due room night once (idempotent by night).
+   */
+  async runFolioPosting(): Promise<number> {
+    const properties = await this.relayPool.query<{ organization_id: string; property_id: string }>(
+      "SELECT DISTINCT organization_id, property_id FROM app.res_reservation WHERE status = 'in_house' OR (status = 'checked_out' AND updated_at > now() - interval '2 days') LIMIT 10000",
+    );
+    let folios = 0;
+    for (const p of properties.rows) {
+      try {
+        await this.asReservationJob(
+          p.organization_id,
+          async () => {
+            for (const id of await this.services.reservations.chargeableReservations(
+              p.property_id,
+            )) {
+              if ((await this.services.folios.postDueRoomCharges(p.property_id, id)) !== null)
+                folios += 1;
+            }
+          },
+          FOLIO_JOBS.id,
+        );
+      } catch (error) {
+        this.services.metrics.increment('hos_folio_posting_failures_total', {});
+        this.services.logger.error('folio_posting_failed', errorFields(error));
+      }
+    }
+    return folios;
+  }
+
+  private asReservationJob<T>(
+    organizationId: string,
+    work: () => Promise<T>,
+    actorId: string = RESERVATION_JOBS.id,
+  ): Promise<T> {
     const context = createRequestContext({
       entryPoint: 'scheduled_task',
-      actor: { id: RESERVATION_JOBS.id, realm: 'machine', kind: 'service_identity' },
+      actor: { id: actorId, realm: 'machine', kind: 'service_identity' },
       organizationId,
       properties: { kind: 'all_in_organization' },
     });
     return runWithContext(context, () =>
-      runWithGrants(
-        new PrincipalGrants(organizationId, RESERVATION_JOBS.id, [], { kind: 'machine' }),
-        work,
-      ),
+      runWithGrants(new PrincipalGrants(organizationId, actorId, [], { kind: 'machine' }), work),
     );
   }
 

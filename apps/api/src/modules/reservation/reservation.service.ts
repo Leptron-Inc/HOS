@@ -733,6 +733,66 @@ export class ReservationService {
     );
   }
 
+  // ---------------------------------------------------------------- internal interface for F1
+
+  /** Stay and price facts F1 needs to open a folio and post room charges (no staff permission). */
+  async stayFacts(
+    propertyId: string,
+    id: string,
+  ): Promise<{
+    id: string;
+    guest_id: string;
+    status: string;
+    arrival: string;
+    departure: string;
+    currency: string;
+    nightly_rates: Readonly<Record<string, string>>;
+    checked_out_at: Date | null;
+  } | null> {
+    const r = await this.tx((tx) => this.find(tx, propertyId, id));
+    return r === undefined
+      ? null
+      : {
+          id: r.id,
+          guest_id: r.guest_id,
+          status: r.status,
+          arrival: r.arrival,
+          departure: r.departure,
+          currency: r.currency,
+          nightly_rates: r.nightly_rates,
+          checked_out_at: r.checked_out_at,
+        };
+  }
+
+  /** Reservations whose room nights may still need posting: in house, or checked out recently. */
+  chargeableReservations(propertyId: string): Promise<string[]> {
+    return this.tx(async (tx) =>
+      (
+        await tx.db
+          .selectFrom('app.res_reservation')
+          .select(['id'])
+          .where('organization_id', '=', tx.context.tenant.organizationId)
+          .where('property_id', '=', propertyId)
+          .where((eb) =>
+            eb.or([
+              eb('status', '=', 'in_house'),
+              eb.and([
+                eb('status', '=', 'checked_out'),
+                eb('checked_out_at', '>', new Date(Date.now() - 2 * 86_400_000)),
+              ]),
+            ]),
+          )
+          .limit(5000)
+          .execute()
+      ).map((r) => r.id),
+    );
+  }
+
+  /** The property's calendar date (P8 time zone; UTC when none is configured). */
+  propertyToday(propertyId: string): Promise<string> {
+    return this.today(propertyId);
+  }
+
   // ---------------------------------------------------------------- jobs and consumers
 
   /** Recovery job step: resumes a pending reservation or finishes pending inventory cleanup. */

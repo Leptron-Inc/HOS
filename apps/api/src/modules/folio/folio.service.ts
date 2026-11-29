@@ -1,0 +1,550 @@
+import {
+  appendAudit,
+  isUniqueViolation,
+  NotFoundError,
+  publishEvent,
+  StateConflictError,
+  uuidv7,
+  ValidationError,
+  VersionConflictError,
+  type IdempotencyStore,
+  type IdempotentRequest,
+  type Selectable,
+  type TenantDatabase,
+  type TenantTx,
+  type WriteResult,
+} from '../../kernel/public.js';
+import { requirePermission } from '../iam/public/authorizer.js';
+import type { ReservationService } from '../reservation/public/index.js';
+import { FOLIO_MANIFEST, type FolioTables, type PostingKind } from './folio.manifest.js';
+import {
+  FolioClosed,
+  FolioTransferred,
+  PostingCreated,
+  PostingReversed,
+  type FolioView,
+  type PostingView,
+} from './public/contracts.js';
+
+type Tx = TenantTx<FolioTables>;
+type FolioRow = Selectable<FolioTables['app.fol_folio']>;
+type PostingRow = Selectable<FolioTables['app.fol_posting']>;
+
+const SCALE = 10_000n;
+/** Exact signed decimal arithmetic on 4-decimal strings (E-06): never JavaScript floats. */
+function toScaled(value: string): bigint {
+  const negative = value.startsWith('-');
+  const [whole = '0', fraction = ''] = value.replace('-', '').split('.');
+  const scaled = BigInt(whole) * SCALE + BigInt(fraction.padEnd(4, '0').slice(0, 4));
+  return negative ? -scaled : scaled;
+}
+function fromScaled(value: bigint): string {
+  const negative = value < 0n;
+  const abs = negative ? -value : value;
+  return `${negative ? '-' : ''}${(abs / SCALE).toString()}.${(abs % SCALE).toString().padStart(4, '0')}`;
+}
+
+const postingView = (p: PostingRow, corrected: boolean): PostingView => ({
+  id: p.id,
+  kind: p.kind,
+  description: p.description,
+  amount: p.amount,
+  currency: p.currency,
+  business_date: p.business_date,
+  source: p.source,
+  corrects_posting_id: p.corrects_posting_id,
+  corrected,
+  reason: p.reason,
+  tax_status: p.tax_status,
+  created_at: p.created_at.toISOString(),
+});
+
+/**
+ * F1 Folio Management (module map F1; SPEC_F1 draft). Defaults recorded in the draft:
+ *  - one folio per reservation (Q-28), in the reservation's currency, no conversion (U-014);
+ *  - postings are append-only; a posting is reversed or transferred at most once;
+ *  - a room night is charged automatically once it has begun (property calendar) while the guest is
+ *    in house; after an early check-out, nights from the check-out date on are not charged;
+ *  - taxes are not calculated until F6 exists (each posting says so); payments arrive from M5;
+ *  - a folio closes only at a zero balance (conservative default for Q-32).
+ */
+export class FolioService {
+  constructor(
+    private readonly db: TenantDatabase,
+    private readonly idempotency: IdempotencyStore,
+    private readonly reservations: ReservationService,
+  ) {}
+
+  /** The reservation's folio, opened and brought up to date with due room charges. */
+  async forReservation(propertyId: string, reservationId: string): Promise<FolioView> {
+    requirePermission('folio:read', { propertyId });
+    const folio = await this.postDueRoomCharges(propertyId, reservationId);
+    if (folio === null) throw new StateConflictError('folio.not_open_before_check_in');
+    return this.view(propertyId, folio.id);
+  }
+
+  async get(propertyId: string, folioId: string): Promise<FolioView> {
+    requirePermission('folio:read', { propertyId });
+    return this.view(propertyId, folioId);
+  }
+
+  /**
+   * Opens the folio of a checked-in reservation (idempotent) and posts every due room night that is
+   * not posted yet. Used by the API, the check-in consumer path and the nightly job. Returns null for
+   * a reservation that has not been checked in.
+   */
+  async postDueRoomCharges(propertyId: string, reservationId: string): Promise<FolioRow | null> {
+    const facts = await this.reservations.stayFacts(propertyId, reservationId);
+    if (facts === null || (facts.status !== 'in_house' && facts.status !== 'checked_out'))
+      return null;
+    const today = await this.reservations.propertyToday(propertyId);
+    const checkoutDate = facts.checked_out_at?.toISOString().slice(0, 10) ?? null;
+    const due = Object.keys(facts.nightly_rates)
+      .filter((night) => night >= facts.arrival && night < facts.departure)
+      .filter((night) =>
+        facts.status === 'in_house'
+          ? night <= today
+          : night === facts.arrival || (checkoutDate !== null && night < checkoutDate),
+      )
+      .sort();
+    return this.tx(async (tx) => {
+      const folio = await this.openIn(tx, propertyId, facts);
+      if (folio.status !== 'open') return folio;
+      for (const night of due) {
+        const amount = facts.nightly_rates[night] ?? '0';
+        if (toScaled(amount) === 0n) continue;
+        const inserted = await tx.db
+          .insertInto('app.fol_posting')
+          .values({
+            id: uuidv7(),
+            organization_id: tx.context.tenant.organizationId,
+            property_id: propertyId,
+            folio_id: folio.id,
+            kind: 'room_charge',
+            description: `Room charge ${night}`,
+            amount,
+            currency: folio.currency,
+            business_date: night,
+            source: 'automatic',
+            source_ref: `room:${night}`,
+            created_by: tx.context.actor.id,
+          })
+          .onConflict((oc) => oc.columns(['organization_id', 'folio_id', 'source_ref']).doNothing())
+          .returningAll()
+          .executeTakeFirst();
+        if (inserted !== undefined) await this.recordPosting(tx, folio, inserted, PostingCreated);
+      }
+      return folio;
+    });
+  }
+
+  /** Manual charge (folio:posting:manual) or allowance (folio:posting:adjust). Amount is positive. */
+  addPosting(
+    propertyId: string,
+    folioId: string,
+    input: {
+      kind: 'charge' | 'allowance';
+      description: string;
+      amount: string;
+      reason: string | null;
+    },
+    request: IdempotentRequest,
+  ): Promise<WriteResult> {
+    requirePermission(input.kind === 'charge' ? 'folio:posting:manual' : 'folio:posting:adjust', {
+      propertyId,
+    });
+    if (toScaled(input.amount) <= 0n)
+      throw new ValidationError([{ path: 'amount', message: 'must be positive' }]);
+    if (input.kind === 'allowance' && input.reason === null)
+      throw new ValidationError([{ path: 'reason', message: 'required for an allowance' }]);
+    return this.tx((tx) =>
+      this.idempotency.run(tx, FOLIO_MANIFEST, request, async () => {
+        const folio = await this.lockOpen(tx, propertyId, folioId);
+        const posting = await this.insert(tx, folio, {
+          kind: input.kind,
+          description: input.description,
+          amount: input.kind === 'allowance' ? `-${input.amount}` : input.amount,
+          reason: input.reason,
+          corrects: null,
+          transferGroup: null,
+        });
+        await this.recordPosting(tx, folio, posting, PostingCreated);
+        return { status: 201, headers: {}, body: postingView(posting, false) };
+      }),
+    );
+  }
+
+  /** Reverses a posting with an equal and opposite posting (never edits it). At most once. */
+  reverse(
+    propertyId: string,
+    folioId: string,
+    postingId: string,
+    reason: string,
+    request: IdempotentRequest,
+  ): Promise<WriteResult> {
+    requirePermission('folio:posting:adjust', { propertyId });
+    return this.tx((tx) =>
+      this.idempotency.run(tx, FOLIO_MANIFEST, request, async () => {
+        const folio = await this.lockOpen(tx, propertyId, folioId);
+        const original = await this.posting(tx, folio, postingId);
+        if (original.kind === 'reversal' || original.kind === 'transfer_out')
+          throw new StateConflictError('folio.correction_not_reversible');
+        const reversal = await this.correct(() =>
+          this.insert(tx, folio, {
+            kind: 'reversal',
+            description: `Reversal: ${original.description}`.slice(0, 200),
+            amount: fromScaled(-toScaled(original.amount)),
+            reason,
+            corrects: original.id,
+            transferGroup: null,
+          }),
+        );
+        await this.recordPosting(tx, folio, reversal, PostingReversed);
+        return { status: 201, headers: {}, body: postingView(reversal, false) };
+      }),
+    );
+  }
+
+  /** Moves a posting to another open folio of the property in the same currency. At most once. */
+  transfer(
+    propertyId: string,
+    folioId: string,
+    postingId: string,
+    input: { to_folio_id: string; reason: string },
+    request: IdempotentRequest,
+  ): Promise<WriteResult> {
+    requirePermission('folio:transfer', { propertyId });
+    if (input.to_folio_id === folioId) throw new StateConflictError('folio.transfer_same_folio');
+    return this.tx((tx) =>
+      this.idempotency.run(tx, FOLIO_MANIFEST, request, async () => {
+        // Lock both folios in id order (no deadlock between opposite transfers).
+        const [first, second] = [folioId, input.to_folio_id].sort();
+        const a = await this.lockOpen(tx, propertyId, first ?? folioId);
+        const b = await this.lockOpen(tx, propertyId, second ?? input.to_folio_id);
+        const source = a.id === folioId ? a : b;
+        const target = a.id === folioId ? b : a;
+        if (source.currency !== target.currency)
+          throw new StateConflictError('folio.currency_mismatch');
+        const original = await this.posting(tx, source, postingId);
+        if (original.kind === 'reversal' || original.kind === 'transfer_out')
+          throw new StateConflictError('folio.correction_not_transferable');
+        const group = uuidv7();
+        const out = await this.correct(() =>
+          this.insert(tx, source, {
+            kind: 'transfer_out',
+            description: `Transferred: ${original.description}`.slice(0, 200),
+            amount: fromScaled(-toScaled(original.amount)),
+            reason: input.reason,
+            corrects: original.id,
+            transferGroup: group,
+          }),
+        );
+        const into = await this.insert(tx, target, {
+          kind: 'transfer_in',
+          description: `Transferred in: ${original.description}`.slice(0, 200),
+          amount: original.amount,
+          reason: input.reason,
+          corrects: null,
+          transferGroup: group,
+        });
+        await this.recordPosting(tx, source, out, null);
+        await this.recordPosting(tx, target, into, null);
+        await publishEvent(
+          tx,
+          FolioTransferred,
+          {
+            posting_id: original.id,
+            from_folio_id: source.id,
+            to_folio_id: target.id,
+            amount: original.amount,
+          },
+          { propertyId },
+        );
+        return { status: 201, headers: {}, body: postingView(into, false) };
+      }),
+    );
+  }
+
+  /** Closes a folio whose balance is zero (Q-32 conservative default). */
+  close(propertyId: string, folioId: string, expectedVersion: number): Promise<FolioView> {
+    requirePermission('folio:close', { propertyId });
+    return this.tx(async (tx) => {
+      const folio = await this.lockOpen(tx, propertyId, folioId);
+      if (folio.version !== expectedVersion) throw new VersionConflictError(folio.version);
+      const balance = await this.balance(tx, folio.id);
+      if (toScaled(balance) !== 0n) throw new StateConflictError('folio.balance_not_zero');
+      const closed = await tx.db
+        .updateTable('app.fol_folio')
+        .set({
+          status: 'closed',
+          closed_at: new Date(),
+          version: folio.version + 1,
+          updated_at: new Date(),
+          updated_by: tx.context.actor.id,
+        })
+        .where('organization_id', '=', tx.context.tenant.organizationId)
+        .where('id', '=', folio.id)
+        .where('version', '=', folio.version)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      await this.audit(tx, closed, 'folio.closed', { status: { before: 'open', after: 'closed' } });
+      await publishEvent(
+        tx,
+        FolioClosed,
+        { folio_id: closed.id, reservation_id: closed.reservation_id },
+        { propertyId },
+      );
+      return this.viewIn(tx, closed);
+    });
+  }
+
+  // ---------------------------------------------------------------- internals
+
+  private async openIn(
+    tx: Tx,
+    propertyId: string,
+    facts: { id: string; guest_id: string; currency: string },
+  ): Promise<FolioRow> {
+    const orgId = tx.context.tenant.organizationId;
+    const created = await tx.db
+      .insertInto('app.fol_folio')
+      .values({
+        id: uuidv7(),
+        organization_id: orgId,
+        property_id: propertyId,
+        reservation_id: facts.id,
+        guest_id: facts.guest_id,
+        currency: facts.currency,
+        status: 'open',
+        created_by: tx.context.actor.id,
+        updated_by: tx.context.actor.id,
+      })
+      .onConflict((oc) =>
+        oc.columns(['organization_id', 'property_id', 'reservation_id']).doNothing(),
+      )
+      .returningAll()
+      .executeTakeFirst();
+    if (created !== undefined) {
+      await this.audit(tx, created, 'folio.opened', {
+        status: { after: 'open' },
+        currency: { after: created.currency },
+      });
+      return created;
+    }
+    return tx.db
+      .selectFrom('app.fol_folio')
+      .selectAll()
+      .where('organization_id', '=', orgId)
+      .where('property_id', '=', propertyId)
+      .where('reservation_id', '=', facts.id)
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+  }
+
+  private async lockOpen(tx: Tx, propertyId: string, folioId: string): Promise<FolioRow> {
+    const folio = await tx.db
+      .selectFrom('app.fol_folio')
+      .selectAll()
+      .where('organization_id', '=', tx.context.tenant.organizationId)
+      .where('property_id', '=', propertyId)
+      .where('id', '=', folioId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (folio === undefined) throw new NotFoundError();
+    if (folio.status !== 'open') throw new StateConflictError('folio.closed');
+    return folio;
+  }
+
+  private async posting(tx: Tx, folio: FolioRow, postingId: string): Promise<PostingRow> {
+    const row = await tx.db
+      .selectFrom('app.fol_posting')
+      .selectAll()
+      .where('organization_id', '=', tx.context.tenant.organizationId)
+      .where('folio_id', '=', folio.id)
+      .where('id', '=', postingId)
+      .executeTakeFirst();
+    if (row === undefined) throw new NotFoundError();
+    return row;
+  }
+
+  private insert(
+    tx: Tx,
+    folio: FolioRow,
+    p: {
+      kind: PostingKind;
+      description: string;
+      amount: string;
+      reason: string | null;
+      corrects: string | null;
+      transferGroup: string | null;
+    },
+  ): Promise<PostingRow> {
+    return tx.db
+      .insertInto('app.fol_posting')
+      .values({
+        id: uuidv7(),
+        organization_id: tx.context.tenant.organizationId,
+        property_id: folio.property_id,
+        folio_id: folio.id,
+        kind: p.kind,
+        description: p.description,
+        amount: p.amount,
+        currency: folio.currency,
+        business_date: new Date().toISOString().slice(0, 10),
+        source: 'manual',
+        corrects_posting_id: p.corrects,
+        transfer_group_id: p.transferGroup,
+        reason: p.reason,
+        created_by: tx.context.actor.id,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+  }
+
+  /** A posting is corrected (reversed or transferred) at most once: the database refuses a second. */
+  private async correct(insert: () => Promise<PostingRow>): Promise<PostingRow> {
+    try {
+      return await insert();
+    } catch (error) {
+      if (isUniqueViolation(error)) throw new StateConflictError('folio.posting_already_corrected');
+      throw error;
+    }
+  }
+
+  private async recordPosting(
+    tx: Tx,
+    folio: FolioRow,
+    posting: PostingRow,
+    event: typeof PostingCreated | null,
+  ): Promise<void> {
+    await appendAudit(tx, FOLIO_MANIFEST, {
+      table: 'app.fol_posting',
+      action: `folio.posting.${posting.kind}`,
+      entityType: 'folio',
+      entityId: folio.id,
+      entityVersion: null,
+      propertyId: folio.property_id,
+      changes: {
+        kind: { after: posting.kind },
+        amount: { after: posting.amount },
+        currency: { after: posting.currency },
+        business_date: { after: posting.business_date },
+        ...(posting.corrects_posting_id !== null
+          ? { corrects_posting_id: { after: posting.corrects_posting_id } }
+          : {}),
+        ...(posting.reason !== null ? { reason: { after: posting.reason } } : {}),
+      },
+    });
+    if (event !== null)
+      await publishEvent(
+        tx,
+        event,
+        {
+          folio_id: folio.id,
+          posting_id: posting.id,
+          reservation_id: folio.reservation_id,
+          kind: posting.kind,
+          amount: posting.amount,
+          currency: posting.currency,
+        },
+        { propertyId: folio.property_id },
+      );
+  }
+
+  private audit(
+    tx: Tx,
+    folio: FolioRow,
+    action: string,
+    changes: Record<string, { before?: unknown; after?: unknown }>,
+  ) {
+    return appendAudit(tx, FOLIO_MANIFEST, {
+      table: 'app.fol_folio',
+      action,
+      entityType: 'folio',
+      entityId: folio.id,
+      entityVersion: folio.version,
+      propertyId: folio.property_id,
+      changes,
+    });
+  }
+
+  private async balance(tx: Tx, folioId: string): Promise<string> {
+    const row = await tx.db
+      .selectFrom('app.fol_posting')
+      .select((eb) => eb.fn.coalesce(eb.fn.sum<string>('amount'), eb.val('0')).as('total'))
+      .where('organization_id', '=', tx.context.tenant.organizationId)
+      .where('folio_id', '=', folioId)
+      .executeTakeFirstOrThrow();
+    return fromScaled(toScaled(String(row.total)));
+  }
+
+  private async view(propertyId: string, folioId: string): Promise<FolioView> {
+    return this.tx(async (tx) => {
+      const folio = await tx.db
+        .selectFrom('app.fol_folio')
+        .selectAll()
+        .where('organization_id', '=', tx.context.tenant.organizationId)
+        .where('property_id', '=', propertyId)
+        .where('id', '=', folioId)
+        .executeTakeFirst();
+      if (folio === undefined) throw new NotFoundError();
+      return this.viewIn(tx, folio);
+    });
+  }
+
+  private async viewIn(tx: Tx, folio: FolioRow): Promise<FolioView> {
+    const postings = await tx.db
+      .selectFrom('app.fol_posting')
+      .selectAll()
+      .where('organization_id', '=', tx.context.tenant.organizationId)
+      .where('folio_id', '=', folio.id)
+      .orderBy('created_at')
+      .orderBy('id')
+      .limit(5000)
+      .execute();
+    const correctedIds = new Set(
+      (
+        await tx.db
+          .selectFrom('app.fol_posting')
+          .select(['corrects_posting_id'])
+          .where('organization_id', '=', tx.context.tenant.organizationId)
+          .where(
+            'corrects_posting_id',
+            'in',
+            postings.length > 0
+              ? postings.map((p) => p.id)
+              : ['00000000-0000-0000-0000-000000000000'],
+          )
+          .execute()
+      ).map((r) => r.corrects_posting_id),
+    );
+    let charges = 0n;
+    let allowances = 0n;
+    let total = 0n;
+    for (const p of postings) {
+      const amount = toScaled(p.amount);
+      total += amount;
+      if (p.kind === 'allowance') allowances += amount;
+      else charges += amount; // charges net of their reversals and transfers
+    }
+    return {
+      id: folio.id,
+      reservation_id: folio.reservation_id,
+      guest_id: folio.guest_id,
+      currency: folio.currency,
+      status: folio.status,
+      version: folio.version,
+      postings: postings.map((p) => postingView(p, correctedIds.has(p.id))),
+      summary: {
+        charges: fromScaled(charges),
+        allowances: fromScaled(allowances),
+        payments: '0.0000',
+        balance: fromScaled(total),
+      },
+    };
+  }
+
+  private tx<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
+    return this.db.transaction<FolioTables, T>(FOLIO_MANIFEST, work);
+  }
+}

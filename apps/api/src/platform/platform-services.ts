@@ -36,6 +36,7 @@ import { GuestService } from '../modules/crm/public/index.js';
 import { CRM_MANIFEST, type CrmTables } from '../modules/crm/crm.manifest.js';
 import { GuestMerged } from '../modules/crm/public/index.js';
 import { RESERVATION_EVENTS, ReservationService } from '../modules/reservation/public/index.js';
+import { FolioService } from '../modules/folio/public/index.js';
 import {
   RESERVATION_MANIFEST,
   type ReservationTables,
@@ -112,6 +113,7 @@ export class PlatformServices {
   readonly holds: HoldService;
   readonly guests: GuestService;
   readonly reservations: ReservationService;
+  readonly folios: FolioService;
   private readonly extraPools: pg.Pool[] = [];
 
   constructor(
@@ -292,6 +294,7 @@ export class PlatformServices {
       this.guests,
       this.configuration,
     );
+    this.folios = new FolioService(this.tenantDb, this.idempotency, this.reservations);
   }
 
   /** The provisioning identity holds exactly the provisioning permission, organization-wide (CX-15). */
