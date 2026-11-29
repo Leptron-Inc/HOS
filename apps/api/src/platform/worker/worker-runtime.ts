@@ -22,6 +22,8 @@ import {
 /** The B1 hold expiry and inventory reconciliation identity (cell machine identity). */
 const RECONCILIATION_INTERVAL_MS = 15 * 60_000;
 export const INVENTORY_JOBS = definePlatformIdentity('inventory.jobs', []);
+/** The B2 recovery and reconciliation identity (cell machine identity). */
+export const RESERVATION_JOBS = definePlatformIdentity('reservation.jobs', []);
 /** The P5 retention job identity (cell machine identity). */
 export const DOCUMENT_RETENTION = definePlatformIdentity('documents.retention', []);
 /**
@@ -54,6 +56,8 @@ export const CONSUMER_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'configuration.property_provisioned': ['config:property:change'],
   'iam.data_request_erasure': ['iam:user:manage'],
   'crm.data_request_erasure': ['crm:guest:write'],
+  'crm.reservation_stays': ['crm:guest:write'],
+  'reservation.guest_merged': ['reservation:modify'],
   'security.data_request_completion': ['compliance:data_request:process'],
 };
 
@@ -124,9 +128,11 @@ export class WorkerRuntime {
     const scheduled = await this.workflowRunner.runDueScheduledTasks();
     const steps = await this.workflowRunner.runDueInstances();
     await this.runHoldExpiry();
+    await this.runReservationRecovery();
     if (Date.now() >= this.nextReconciliation) {
       this.nextReconciliation = Date.now() + RECONCILIATION_INTERVAL_MS;
       await this.runInventoryReconciliation();
+      await this.runReservationReconciliation();
     }
     await this.runDocumentRetention();
     await this.runDataExports();
@@ -267,6 +273,79 @@ export class WorkerRuntime {
     }
     this.services.metrics.set('hos_inventory_reconciliation_mismatches', {}, mismatches);
     return mismatches;
+  }
+
+  /**
+   * B2 recovery (§6.1): pending reservations whose request was interrupted, and closed or changed
+   * reservations whose inventory hand-back did not finish, resume from their recorded step.
+   */
+  async runReservationRecovery(limit = 100, olderThanMs = 30_000): Promise<number> {
+    const due = await this.relayPool.query<{
+      id: string;
+      organization_id: string;
+      property_id: string;
+    }>(
+      `SELECT id, organization_id, property_id FROM app.res_reservation
+        WHERE (status = 'pending' OR hold_cleanup IS NOT NULL OR stale_hold_id IS NOT NULL)
+          AND updated_at <= now() - make_interval(secs => $2::double precision / 1000)
+        ORDER BY updated_at LIMIT $1`,
+      [limit, olderThanMs],
+    );
+    let resumed = 0;
+    for (const r of due.rows) {
+      try {
+        await this.asReservationJob(r.organization_id, () =>
+          this.services.reservations.recover(r.property_id, r.id),
+        );
+        resumed += 1;
+      } catch (error) {
+        this.services.metrics.increment('hos_reservation_recovery_failures_total', {});
+        this.services.logger.error('reservation_recovery_failed', errorFields(error));
+      }
+    }
+    if (resumed > 0)
+      this.services.metrics.increment('hos_reservations_recovered_total', {}, resumed);
+    return resumed;
+  }
+
+  /** B2 reconciliation (§6.1): reservations against B1 holds; mismatches reported, never corrected silently. */
+  async runReservationReconciliation(): Promise<number> {
+    const properties = await this.relayPool.query<{ organization_id: string; property_id: string }>(
+      "SELECT DISTINCT organization_id, property_id FROM app.res_reservation WHERE status IN ('confirmed', 'in_house') LIMIT 10000",
+    );
+    let mismatches = 0;
+    for (const p of properties.rows) {
+      try {
+        const found = await this.asReservationJob(p.organization_id, () =>
+          this.services.reservations.reconcile(p.property_id),
+        );
+        mismatches += found.length;
+        if (found.length > 0)
+          this.services.logger.error('reservation_reconciliation_mismatch', {
+            count: found.length,
+          });
+      } catch (error) {
+        this.services.metrics.increment('hos_reservation_reconciliation_failures_total', {});
+        this.services.logger.error('reservation_reconciliation_failed', errorFields(error));
+      }
+    }
+    this.services.metrics.set('hos_reservation_reconciliation_mismatches', {}, mismatches);
+    return mismatches;
+  }
+
+  private asReservationJob<T>(organizationId: string, work: () => Promise<T>): Promise<T> {
+    const context = createRequestContext({
+      entryPoint: 'scheduled_task',
+      actor: { id: RESERVATION_JOBS.id, realm: 'machine', kind: 'service_identity' },
+      organizationId,
+      properties: { kind: 'all_in_organization' },
+    });
+    return runWithContext(context, () =>
+      runWithGrants(
+        new PrincipalGrants(organizationId, RESERVATION_JOBS.id, [], { kind: 'machine' }),
+        work,
+      ),
+    );
   }
 
   private asInventoryJob<T>(organizationId: string, work: () => Promise<T>): Promise<T> {

@@ -34,6 +34,12 @@ import { ConfigurationService } from '../modules/configuration/public/index.js';
 import { HoldService, InventoryService } from '../modules/inventory/public/index.js';
 import { GuestService } from '../modules/crm/public/index.js';
 import { CRM_MANIFEST, type CrmTables } from '../modules/crm/crm.manifest.js';
+import { GuestMerged } from '../modules/crm/public/index.js';
+import { RESERVATION_EVENTS, ReservationService } from '../modules/reservation/public/index.js';
+import {
+  RESERVATION_MANIFEST,
+  type ReservationTables,
+} from '../modules/reservation/reservation.manifest.js';
 import {
   CONFIGURATION_MANIFEST,
   type ConfigurationTables,
@@ -105,6 +111,7 @@ export class PlatformServices {
   readonly inventory: InventoryService;
   readonly holds: HoldService;
   readonly guests: GuestService;
+  readonly reservations: ReservationService;
   private readonly extraPools: pg.Pool[] = [];
 
   constructor(
@@ -278,6 +285,13 @@ export class PlatformServices {
     this.inventory = new InventoryService(this.tenantDb, this.idempotency);
     this.holds = new HoldService(this.tenantDb, this.configuration);
     this.guests = new GuestService(this.tenantDb, this.idempotency, this.configuration);
+    this.reservations = new ReservationService(
+      this.tenantDb,
+      this.inventory,
+      this.holds,
+      this.guests,
+      this.configuration,
+    );
   }
 
   /** The provisioning identity holds exactly the provisioning permission, organization-wide (CX-15). */
@@ -356,6 +370,36 @@ export class PlatformServices {
           if (payload.request_type === 'erasure' && payload.subject_type === 'guest') {
             await this.guests.eraseGuestForRequest(tx, payload.request_id, payload.subject_id);
           }
+        },
+      }),
+      // B3 stay history: a read copy of each reservation's lifecycle (module map B3 "Consumes").
+      defineSubscription<CrmTables>({
+        name: 'crm.reservation_stays',
+        manifest: CRM_MANIFEST,
+        events: RESERVATION_EVENTS,
+        permissions: ['crm:guest:write'],
+        handle: async (envelope, tx) => {
+          const p = envelope.payload as {
+            reservation_id: string;
+            guest_id: string;
+            property_id: string;
+            arrival: string;
+            departure: string;
+            status: string;
+            version: number;
+          };
+          await this.guests.recordStay(tx, p);
+        },
+      }),
+      // B2 follows guest merges (module map B2 "Consumes" crm.guest.merged).
+      defineSubscription<ReservationTables>({
+        name: 'reservation.guest_merged',
+        manifest: RESERVATION_MANIFEST,
+        events: [GuestMerged],
+        permissions: ['reservation:modify'],
+        handle: async (envelope, tx) => {
+          const p = envelope.payload as { survivor_id: string; merged_id: string };
+          await this.reservations.followGuestMerge(tx, p.merged_id, p.survivor_id);
         },
       }),
       defineSubscription<SecurityTables>({

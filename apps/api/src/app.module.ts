@@ -26,6 +26,7 @@ import { WebhookController } from './platform/http/controllers/webhook.controlle
 import { DocumentsController } from './platform/http/controllers/documents.controller.js';
 import { InventoryController } from './platform/http/controllers/inventory.controller.js';
 import { GuestsController } from './platform/http/controllers/guests.controller.js';
+import { ReservationsController } from './platform/http/controllers/reservations.controller.js';
 import { ProblemFilter } from './platform/http/problem.filter.js';
 import { RequestPipelineInterceptor } from './platform/http/request-pipeline.interceptor.js';
 import { RouteScopeCheck } from './platform/http/route-scope.check.js';
@@ -73,6 +74,7 @@ export class AppModule {
         DocumentsController,
         InventoryController,
         GuestsController,
+        ReservationsController,
       ],
       providers: [
         { provide: PlatformServices, useValue: services },

@@ -658,6 +658,58 @@ export class InventoryService {
     },
   ): Promise<AvailabilityView[]> {
     requirePermission('inventory:availability:read', { propertyId });
+    return this.availabilityOf(propertyId, query);
+  }
+
+  /**
+   * Internal interface for B2 (no staff permission: the caller authorizes the booking): prices a
+   * stay for one room type and rate plan, with the same bookability rules as the availability API.
+   */
+  async quote(
+    propertyId: string,
+    query: { arrival: string; departure: string; roomTypeId: string; ratePlanId: string },
+  ): Promise<AvailabilityView | null> {
+    const [result] = await this.availabilityOf(propertyId, query);
+    return result ?? null;
+  }
+
+  /** Internal interface for B2: a room's type and status, for room assignment. */
+  roomInfo(propertyId: string, roomId: string): Promise<RoomView | null> {
+    return this.tx(async (tx) => {
+      const row = await tx.db
+        .selectFrom('app.inv_room')
+        .selectAll()
+        .where('organization_id', '=', tx.context.tenant.organizationId)
+        .where('property_id', '=', propertyId)
+        .where('id', '=', roomId)
+        .executeTakeFirst();
+      return row === undefined ? null : roomView(row);
+    });
+  }
+
+  /** Internal interface for B2: a room type's name and occupancy, for reservation views. */
+  roomTypeInfo(propertyId: string, roomTypeId: string): Promise<RoomTypeView | null> {
+    return this.tx(async (tx) => {
+      const row = await tx.db
+        .selectFrom('app.inv_room_type')
+        .selectAll()
+        .where('organization_id', '=', tx.context.tenant.organizationId)
+        .where('property_id', '=', propertyId)
+        .where('id', '=', roomTypeId)
+        .executeTakeFirst();
+      return row === undefined ? null : roomTypeView(row);
+    });
+  }
+
+  private availabilityOf(
+    propertyId: string,
+    query: {
+      arrival: string;
+      departure: string;
+      roomTypeId: string | null;
+      ratePlanId: string | null;
+    },
+  ): Promise<AvailabilityView[]> {
     const nights = validateStay(query.arrival, query.departure);
     return this.tx(async (tx) => {
       const organizationId = tx.context.tenant.organizationId;
