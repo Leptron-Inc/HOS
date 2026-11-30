@@ -17,6 +17,8 @@ B1 owns room inventory and the rates that apply to it, and is the **only** place
 | Availability search by property, dates, room type | Channel push (B4, Tier 4) |
 | Rate plans; nightly rates per room type and date; restrictions: min/max stay, closed to arrival (CTA), stop sell | Revenue recommendations (M4, Tier 6); taxes (F6, Tier 3); packages (Q-02) |
 
+**Update 2026-12-01:** rates and restrictions accept an optional `weekdays` list (0 = Sunday to 6 = Saturday) to set weekday and weekend prices in one request. A room with a confirmed or in-house stay that has not ended cannot be deactivated or moved to another room type (`409 inventory.room_in_use`); the check is made at the API layer because B2 depends on B1. The hotel app has a Setup screen for all of this.
+
 ## 3. Data model (property-scoped; all tables follow tenancy rev. 2.1: `organization_id`, `property_id`, forced RLS, `version`, history where marked)
 
 | Entity | Key fields | Rules |

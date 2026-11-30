@@ -493,6 +493,58 @@ describe('Recovery from interrupted processes', () => {
     expect(await held(one, day(115))).toBe(0); // given back exactly once
   });
 
+  it('a room with a current or future stay assigned cannot leave the inventory or change type; once the stay is over it can', async () => {
+    // A room of its own, so that stays made by other tests do not count.
+    const mine = await call<{ id: string }>(h, 'POST', `${base()}/rooms`, {
+      token: adminA,
+      body: { room_type_id: std, number: `Z${Date.now() % 100000}` },
+    });
+    expect(mine.status).toBe(201);
+    const stay = await book({ arrival: day(3), departure: day(5) });
+    const assigned = await act(stay.body.id, 'room-assignment', stay.body.version, {
+      room_id: mine.body.id,
+    });
+    expect(assigned.status).toBe(200);
+    const room = (
+      await call<{ id: string; version: number }>(h, 'GET', `${base()}/rooms?room_type_id=${std}`, {
+        token: adminA,
+      })
+    ).body as unknown as { data: { id: string; version: number }[] };
+    const target = room.data.find((r) => r.id === mine.body.id);
+    expect(target).toBeDefined();
+    const patch = (
+      body: Record<string, unknown>,
+      version = target?.version ?? 1,
+      tokenValue = adminA,
+    ) =>
+      call<{ code?: string }>(h, 'PATCH', `${base()}/rooms/${mine.body.id}`, {
+        token: tokenValue,
+        body,
+        headers: { 'if-match': `"${version}"` },
+      });
+    const refused = await patch({ status: 'inactive' });
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe('inventory.room_in_use');
+    const retype = await patch({ room_type_id: one });
+    expect(retype.status).toBe(409);
+    expect(retype.body.code).toBe('inventory.room_in_use');
+    // Changing the floor is harmless.
+    expect((await patch({ floor: '9' })).status).toBe(200);
+    // After the stay is cancelled the room can be taken out of the inventory.
+    const cancelled = await act(stay.body.id, 'cancel', assigned.body.version);
+    expect(cancelled.status).toBe(200);
+    const fresh = (
+      await call<{ data: { id: string; version: number }[] }>(
+        h,
+        'GET',
+        `${base()}/rooms?room_type_id=${std}`,
+        { token: adminA },
+      )
+    ).body.data.find((r) => r.id === mine.body.id);
+    const last = await patch({ status: 'inactive' }, fresh?.version);
+    expect([last.status, last.body.code]).toEqual([200, undefined]);
+  });
+
   it('reservations follow a guest merge', async () => {
     const dup = (
       await call<{ id: string; version: number }>(h, 'POST', `/v1/organizations/${orgA}/guests`, {

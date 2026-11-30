@@ -7,6 +7,7 @@ import { FrontDeskPanel } from './FrontDeskPanel';
 import { HousekeepingPanel } from './HousekeepingPanel';
 import { Icon } from './icons';
 import { ReportsPanel } from './ReportsPanel';
+import { SetupPanel } from './SetupPanel';
 
 /**
  * Hotel staff workspace for one property: front desk, reservations, new reservation (availability →
@@ -86,7 +87,8 @@ interface Guest {
   readonly merged_into: string | null;
   readonly version: number;
 }
-type Tab = 'dashboard' | 'desk' | 'reservations' | 'new' | 'guests' | 'housekeeping' | 'reports';
+type Tab =
+  'dashboard' | 'desk' | 'reservations' | 'new' | 'guests' | 'housekeeping' | 'reports' | 'setup';
 
 const MESSAGES: Readonly<Record<string, string>> = {
   'payment.exceeds_balance': 'The payment is more than the amount still owed on the folio.',
@@ -115,6 +117,7 @@ function usePropertyData(ctx: Ctx) {
   const [roomTypes, setRoomTypes] = useState<readonly RoomType[]>([]);
   const [ratePlans, setRatePlans] = useState<readonly RatePlan[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [version, setVersion] = useState(0);
   const prefix = `/v1/organizations/${ctx.organizationId}/properties/${ctx.propertyId}`;
   useEffect(() => {
     Promise.all([
@@ -126,8 +129,8 @@ function usePropertyData(ctx: Ctx) {
         setRatePlans(plans.data.filter((p) => p.status === 'active'));
       })
       .catch((e: unknown) => setError(describe(e)));
-  }, [ctx.baseUrl, ctx.token, prefix]);
-  return { roomTypes, ratePlans, error, prefix };
+  }, [ctx.baseUrl, ctx.token, prefix, version]);
+  return { roomTypes, ratePlans, error, prefix, reload: () => setVersion((v) => v + 1) };
 }
 
 export function PropertyWorkspace(
@@ -200,6 +203,7 @@ function PropertyWorkspaceFor(props: Ctx & { readonly propertyName: string }) {
     );
   else if (tab === 'housekeeping') body = <HousekeepingPanel {...ctx} />;
   else if (tab === 'reports') body = <ReportsPanel {...ctx} />;
+  else if (tab === 'setup') body = <SetupPanel {...ctx} changed={data.reload} />;
   else body = <Guests ctx={ctx} openGuest={openGuest} />;
   const items = [
     ['dashboard', 'Dashboard'],
@@ -209,6 +213,7 @@ function PropertyWorkspaceFor(props: Ctx & { readonly propertyName: string }) {
     ['guests', 'Guests'],
     ['housekeeping', 'Housekeeping'],
     ['reports', 'Reports'],
+    ['setup', 'Setup'],
   ] as const;
   const here = (key: Tab) => tab === key && reservationId === null && guestId === null;
   const nav = (

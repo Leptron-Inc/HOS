@@ -30,6 +30,20 @@ export function nightsBetween(from: string, to: string, maxNights: number): stri
   return Array.from({ length: count }, (_, i) => addDays(from, i));
 }
 
+/**
+ * Keeps the nights that fall on the given weekdays (0 = Sunday to 6 = Saturday; the date is a calendar
+ * date, so no time zone applies). Used to set weekday and weekend rates or restrictions in one request.
+ */
+export function onWeekdays(nights: string[], weekdays?: readonly number[]): string[] {
+  if (weekdays === undefined) return nights;
+  const kept = nights.filter((n) => weekdays.includes(new Date(`${n}T00:00:00Z`).getUTCDay()));
+  if (kept.length === 0)
+    throw new ValidationError([
+      { path: 'weekdays', message: 'no night in the period falls on those days' },
+    ]);
+  return kept;
+}
+
 export function validateStay(arrival: string, departure: string): string[] {
   try {
     return nightsBetween(arrival, departure, MAX_STAY_NIGHTS);

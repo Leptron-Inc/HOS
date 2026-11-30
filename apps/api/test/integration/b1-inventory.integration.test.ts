@@ -195,6 +195,65 @@ describe('Room types, rooms, rates, restrictions and availability (HTTP)', () =>
     expect(invalid.status).toBe(400);
   });
 
+  it('sets weekday and weekend rates and restrictions in one request (weekdays filter)', async () => {
+    const type = await roomType(orgA, A1, adminA, 'WKD', 2);
+    const plan = await call<{ id: string }>(h, 'POST', `${base(orgA, A1)}/rate-plans`, {
+      token: adminA,
+      body: { code: 'WKP', name: 'Weekday plan', currency: 'INR' },
+    });
+    const put = (path: string, body: Record<string, unknown>) =>
+      call<{ nights?: number }>(h, 'PUT', `${base(orgA, A1)}/${path}`, {
+        token: adminA,
+        body: { rate_plan_id: plan.body.id, room_type_id: type, ...body },
+      });
+    // 2027-01-04 is a Monday: the period Mon 4 to Sun 10 January has 7 nights.
+    const all = await put('rates', { from: '2027-01-04', to: '2027-01-11', amount: '5000' });
+    expect(all.body.nights).toBe(7);
+    // Fridays and Saturdays (5 and 6) cost more.
+    const weekend = await put('rates', {
+      from: '2027-01-04',
+      to: '2027-01-11',
+      amount: '8000',
+      weekdays: [5, 6],
+    });
+    expect(weekend.status).toBe(200);
+    expect(weekend.body.nights).toBe(2);
+    const nights = (
+      await call<{ data: { nights: { date: string; rate: string | null }[] }[] }>(
+        h,
+        'GET',
+        `${base(orgA, A1)}/availability?arrival=2027-01-04&departure=2027-01-11&room_type_id=${type}&rate_plan_id=${plan.body.id}`,
+        { token: adminA },
+      )
+    ).body.data[0]?.nights;
+    expect(nights?.map((n) => [n.date, Number(n.rate)])).toEqual([
+      ['2027-01-04', 5000],
+      ['2027-01-05', 5000],
+      ['2027-01-06', 5000],
+      ['2027-01-07', 5000],
+      ['2027-01-08', 8000], // Friday
+      ['2027-01-09', 8000], // Saturday
+      ['2027-01-10', 5000],
+    ]);
+    // Restrictions take the same filter: a two-night minimum on Saturdays only.
+    const min = await put('restrictions', {
+      from: '2027-01-04',
+      to: '2027-01-11',
+      min_stay: 2,
+      weekdays: [6],
+    });
+    expect(min.body.nights).toBe(1);
+    // A period with no night on the chosen days, or an invalid weekday, is refused.
+    expect(
+      (await put('rates', { from: '2027-01-04', to: '2027-01-06', amount: '1', weekdays: [6] }))
+        .status,
+    ).toBe(400);
+    expect(
+      (await put('rates', { from: '2027-01-04', to: '2027-01-11', amount: '1', weekdays: [7] }))
+        .status,
+    ).toBe(400);
+  });
+
   it('refuses another organization, and a room type from another property', async () => {
     const type = await roomType(orgA, A1, adminA, 'XTN', 1);
     expect((await call(h, 'GET', `${base(orgA, A1)}/room-types`, { token: adminB })).status).toBe(

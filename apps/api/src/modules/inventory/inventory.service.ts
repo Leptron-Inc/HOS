@@ -29,7 +29,7 @@ import {
   type RoomTypeView,
   type RoomView,
 } from './public/contracts.js';
-import { addDays, decimalAdd, nightsBetween, validateStay } from './stay-dates.js';
+import { addDays, decimalAdd, nightsBetween, onWeekdays, validateStay } from './stay-dates.js';
 
 type Tx = TenantTx<InventoryTables>;
 type Status = 'active' | 'inactive';
@@ -489,10 +489,18 @@ export class InventoryService {
   /** Sets one nightly amount for every night in [from, to). Source of the change is the user (module map B1). */
   setRates(
     propertyId: string,
-    input: { rate_plan_id: string; room_type_id: string; from: string; to: string; amount: string },
+    input: {
+      rate_plan_id: string;
+      room_type_id: string;
+      from: string;
+      to: string;
+      amount: string;
+      /** Only these weekdays (0 = Sunday to 6 = Saturday); every night of the period when absent. */
+      weekdays?: readonly number[] | undefined;
+    },
   ): Promise<{ nights: number }> {
     requirePermission('inventory:rate:write', { propertyId });
-    const nights = nightsBetween(input.from, input.to, 731);
+    const nights = onWeekdays(nightsBetween(input.from, input.to, 731), input.weekdays);
     return this.tx(async (tx) => {
       await this.requireRoomType(tx, propertyId, input.room_type_id);
       await this.requireRatePlan(tx, propertyId, input.rate_plan_id);
@@ -567,12 +575,13 @@ export class InventoryService {
       max_stay: number | null;
       closed_to_arrival: boolean;
       stop_sell: boolean;
+      weekdays?: readonly number[] | undefined;
     },
   ): Promise<{ nights: number }> {
     requirePermission('inventory:restriction:write', { propertyId });
     if (input.min_stay !== null && input.max_stay !== null && input.min_stay > input.max_stay)
       throw new ValidationError([{ path: 'min_stay', message: 'must not exceed max_stay' }]);
-    const nights = nightsBetween(input.from, input.to, 731);
+    const nights = onWeekdays(nightsBetween(input.from, input.to, 731), input.weekdays);
     return this.tx(async (tx) => {
       await this.requireRoomType(tx, propertyId, input.room_type_id);
       await this.requireRatePlan(tx, propertyId, input.rate_plan_id);

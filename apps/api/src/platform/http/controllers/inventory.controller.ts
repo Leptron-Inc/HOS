@@ -1,6 +1,15 @@
 import { Body, Controller, Get, Param, Patch, Post, Put, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { etag, parse, text, uuid, ValidationError, z } from '../../../kernel/public.js';
+import {
+  etag,
+  parse,
+  StateConflictError,
+  text,
+  uuid,
+  ValidationError,
+  z,
+} from '../../../kernel/public.js';
+import { requirePermission } from '../../../modules/iam/public/authorizer.js';
 import { isAmount } from '../../../modules/inventory/public/index.js';
 import { PlatformServices } from '../../platform-services.js';
 import { idempotentRequest, queryString, requiredVersion, sendWrite } from '../http-helpers.js';
@@ -9,6 +18,7 @@ import { TenantRoute } from '../route-scope.js';
 const date = () => z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
 const code = () => z.string().regex(/^[A-Z0-9][A-Z0-9_-]{0,15}$/, 'A-Z, 0-9, _ or -, up to 16');
 const status = z.enum(['active', 'inactive']);
+const weekdays = () => z.array(z.number().int().min(0).max(6)).min(1).max(7);
 
 const RoomTypeCreate = z.strictObject({
   code: code(),
@@ -48,6 +58,7 @@ const Rates = z.strictObject({
   from: date(),
   to: date(),
   amount: z.string().refine(isAmount, 'a non-negative decimal with at most 4 decimals'),
+  weekdays: weekdays().optional(),
 });
 const Restrictions = z.strictObject({
   rate_plan_id: uuid(),
@@ -58,6 +69,7 @@ const Restrictions = z.strictObject({
   max_stay: z.number().int().min(1).max(90).nullable().default(null),
   closed_to_arrival: z.boolean().default(false),
   stop_sell: z.boolean().default(false),
+  weekdays: weekdays().optional(),
 });
 
 /** B1 API (module map B1: room types, rooms, availability, rate plans, rates, restrictions). */
@@ -138,11 +150,20 @@ export class InventoryController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ) {
+    const input = parse(RoomUpdate, body);
+    // A room with a current or future stay assigned cannot leave the inventory or change type: the
+    // guest would be left in a room the hotel no longer sells. B1 cannot see reservations (B2 depends
+    // on B1), so the check is made here, after the caller is known to be allowed to change rooms.
+    if (input.status === 'inactive' || input.room_type_id !== undefined) {
+      requirePermission('inventory:room:write', { propertyId });
+      if (await this.services.reservations.roomInUse(propertyId, roomId))
+        throw new StateConflictError('inventory.room_in_use');
+    }
     const view = await this.services.inventory.updateRoom(
       propertyId,
       roomId,
       requiredVersion(request),
-      parse(RoomUpdate, body),
+      input,
     );
     response.setHeader('ETag', etag(view.version));
     return view;

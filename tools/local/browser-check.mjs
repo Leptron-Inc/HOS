@@ -161,6 +161,17 @@ const setField = (label, value) =>
     el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
     return true;
   })()`);
+const selectByText = (label, optionPrefix) =>
+  evaluate(`(() => {
+    const l = [...document.querySelectorAll('label')].find((x) => x.textContent.trim().startsWith(${JSON.stringify(label)}));
+    if (!l) throw new Error('no field ' + ${JSON.stringify(label)});
+    const el = l.querySelector('select');
+    const o = [...el.options].find((x) => x.textContent.trim().startsWith(${JSON.stringify(optionPrefix)}));
+    if (!o) throw new Error('no option ' + ${JSON.stringify(optionPrefix)});
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, o.value);
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`);
 const clickButtonStarting = (prefix) =>
   evaluate(
     `(() => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim().startsWith(${JSON.stringify(prefix)})); if (!b) throw new Error('no button ' + ${JSON.stringify(prefix)}); b.click(); return true; })()`,
@@ -382,6 +393,72 @@ try {
       `[...document.querySelectorAll('table[aria-label="Housekeeping tasks"] td')].some((td) => td.textContent.trim() === 'inspected')`,
       'inspected task',
     ),
+  );
+  // Property setup through the screen (B1): a new room type, rooms, a rate plan and a rate, then a
+  // booking against them. Every step is a real, permission-checked request; the booking screen reads
+  // the new configuration back from the API.
+  await check(
+    'setup: add a room type, rooms, a rate plan and a rate through the Setup screen',
+    async () => {
+      await clickButton('Setup');
+      await waitFor(
+        `!!document.querySelector('table[aria-label="Room types"]')`,
+        'room types table',
+      );
+      await setField('Code', 'SUP');
+      await setField('Name', 'Superior Garden');
+      await setField('Sleeps (maximum guests)', '2');
+      await clickButton('Add room type');
+      await waitFor(hasText('Room type SUP added'), 'room type added');
+      await clickButton('Rooms');
+      await waitFor(`!!document.querySelector('form[aria-label="Add rooms"]')`, 'add rooms form');
+      await waitFor(
+        `[...document.querySelectorAll('label')].some((l) => l.textContent.trim().startsWith('Room type') && [...(l.querySelector('select')?.options ?? [])].some((o) => o.textContent.trim().startsWith('SUP')))`,
+        'new room type offered when adding rooms',
+      );
+      await selectByText('Room type', 'SUP');
+      await setField('Room numbers', '501-503');
+      await clickButton('Add rooms');
+      await waitFor(hasText('3 rooms added'), 'rooms added');
+      await clickButton('Rate plans');
+      await waitFor(
+        `!!document.querySelector('form[aria-label="Add rate plan"]')`,
+        'add plan form',
+      );
+      await setField('Plan code', 'WEB');
+      await setField('Plan name', 'Web rate');
+      await waitFor(
+        `[...document.querySelectorAll('label')].some((l) => l.textContent.trim().startsWith('Currency') && l.querySelector('input').value === 'INR')`,
+        'currency defaults from the property configuration',
+      );
+      await clickButton('Add rate plan');
+      await waitFor(hasText('Rate plan WEB added'), 'plan added');
+      await clickButton('Rates and restrictions');
+      await waitFor(`!!document.querySelector('form[aria-label="Set rate"]')`, 'rate form');
+      await selectByText('Rate plan', 'WEB');
+      await selectByText('Room type', 'SUP');
+      await setField('Rate per night', '7000');
+      await clickButton('Apply rate');
+      await waitFor(hasText('Rate INR 7000 set for SUP on WEB'), 'rate set');
+      await waitFor(
+        `!!document.querySelector('table[aria-label="Rate calendar"]') && ${hasText('INR 7,000.00')}`,
+        'calendar shows the new rate',
+      );
+    },
+  );
+  await check(
+    'setup: the new room type is bookable at the new rate on the booking screen',
+    async () => {
+      await clickButton('New reservation');
+      await waitFor(
+        `!!document.querySelector('form[aria-label="Availability search"]')`,
+        'availability form',
+      );
+      await selectByText('Rate plan', 'Web rate');
+      await clickButton('Search availability');
+      await waitFor(hasText('Select Superior Garden'), 'new type offered');
+      await waitFor(hasText('INR 7,000.00'), 'priced at the new rate');
+    },
   );
 } catch {
   /* reported above */

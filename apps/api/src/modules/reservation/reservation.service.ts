@@ -801,6 +801,28 @@ export class ReservationService {
         };
   }
 
+  /**
+   * Whether a room is assigned to a stay that is confirmed or in house and has not ended. B1 asks
+   * (through the API layer) before a room is taken out of the inventory or moved to another type.
+   * No staff permission: the caller authorizes.
+   */
+  async roomInUse(propertyId: string, roomId: string): Promise<boolean> {
+    const today = await this.today(propertyId);
+    return this.tx(async (tx) => {
+      const row = await tx.db
+        .selectFrom('app.res_reservation')
+        .select('id')
+        .where('organization_id', '=', tx.context.tenant.organizationId)
+        .where('property_id', '=', propertyId)
+        .where('assigned_room_id', '=', roomId)
+        .where('status', 'in', ['confirmed', 'in_house'])
+        .where('departure', '>', today)
+        .limit(1)
+        .executeTakeFirst();
+      return row !== undefined;
+    });
+  }
+
   /** Reservations whose room nights may still need posting: in house, or checked out recently. */
   chargeableReservations(propertyId: string): Promise<string[]> {
     return this.tx(async (tx) =>

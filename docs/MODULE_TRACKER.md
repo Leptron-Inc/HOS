@@ -170,10 +170,11 @@ operator-token unit tests; real-browser journey `tools/local/browser-check.mjs` 
 
 ### B1 Inventory & Rate Engine: IN PROGRESS
 - Implemented: room types, rooms, per-night sellable inventory, holds with the full state machine (place, commit, release, expire, return) and recovery and reconciliation jobs, availability search, rate plans, nightly rates, min/max stay, closed-to-arrival, stop-sell, price calculation.
-- Missing: any hotel-staff screen to create rooms, room types, rate plans, rates or restrictions (API and seed script only); derived inventory and yield rules (none defined in sources); maintenance blocks (O3); packages (Q-02).
+- Implemented since the audit (2026-12-01): the Setup screen in the hotel app (room types, rooms with bulk add and a floor, rate plans, nightly rates and stay restrictions with weekday filters, and a 28-night rate calendar), the API `weekdays` filter, and a rule that a room with a current or future stay cannot be removed or retyped (`inventory.room_in_use`).
+- Missing: a screen for per-night sellable totals (API `PUT inventory` exists); derived inventory and yield rules (none defined in sources); maintenance blocks (O3); packages (Q-02); copying rates between plans or years.
 - Dependencies: P1, P3, P8.
 - Evidence: `modules/inventory` (1,907 lines), 13 routes, migration `20261129000100`; tests `b1-inventory` (12, including 12 concurrent holds for one room: exactly one wins; commit versus expiry; reconciliation), unit `inventory-stay-dates`. Validated live: availability and prices (13,000 for two nights), the 5th booking for a 4-room type did not hold a room, early check-out released nights, held counts matched reservations.
-- Next action: build the room, rate and restriction administration screens (needs authorization); then yield rules when defined.
+- Next action: night audit and daily closure (next core PMS feature, see CURRENT_STATE); then a sellable-totals screen; yield rules when defined.
 
 ### B2 Reservations Engine: IN PROGRESS
 - Implemented: create, modify, cancel, no-show; confirm only after a B1 commit; room assignment and availability list; check-in and check-out; recovery and reconciliation jobs; idempotency and optimistic concurrency; staff-entered sources (walk-in, phone, email, direct); web screens (list, new reservation, detail).
