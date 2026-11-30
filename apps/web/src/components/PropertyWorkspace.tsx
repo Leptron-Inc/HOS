@@ -88,8 +88,14 @@ interface Guest {
 }
 type Tab = 'dashboard' | 'desk' | 'reservations' | 'new' | 'guests' | 'housekeeping' | 'reports';
 
+const MESSAGES: Readonly<Record<string, string>> = {
+  'payment.exceeds_balance': 'The payment is more than the amount still owed on the folio.',
+  'reservation.arrival_in_past': 'An arrival cannot be changed to a date before today.',
+};
 const describe = (e: unknown) =>
-  e instanceof ApiError ? `${e.code} (${e.status})` : 'The API could not be reached.';
+  e instanceof ApiError
+    ? (MESSAGES[e.code] ?? `${e.code} (${e.status})`)
+    : 'The API could not be reached.';
 const plusDays = (date: string, days: number) =>
   new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 const money = (amount: string, currency: string | null) =>
@@ -359,8 +365,11 @@ function NewReservation(props: {
   const [results, setResults] = useState<readonly Availability[] | null>(null);
   const [choice, setChoice] = useState<Availability | null>(null);
   const [guest, setGuest] = useState<GuestSummary | null>(null);
+  const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // An arrival before the property's date needs a reason (and the back-dating permission).
+  const backdated = arrival < ctx.businessDate;
   const plan = props.ratePlans.find((p) => p.id === planId) ?? props.ratePlans[0];
 
   const search = (event: FormEvent) => {
@@ -391,6 +400,7 @@ function NewReservation(props: {
         departure,
         adults,
         source: 'phone',
+        ...(backdated ? { backdated_reason: reason.trim() } : {}),
       },
     })
       .then((r) => props.booked(r.id))
@@ -500,9 +510,27 @@ function NewReservation(props: {
               </button>
             </p>
           )}
+          {guest !== null && backdated && (
+            <label className="field">
+              Reason for a past arrival
+              <input
+                value={reason}
+                maxLength={200}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="Why is this stay being entered after it began?"
+              />
+              <span className="muted">
+                Needs the back-dating permission; recorded in the audit trail with your name.
+              </span>
+            </label>
+          )}
           {guest !== null && (
             <div className="actions">
-              <button type="button" disabled={busy} onClick={book}>
+              <button
+                type="button"
+                disabled={busy || (backdated && reason.trim().length < 3)}
+                onClick={book}
+              >
                 Book{' '}
                 {props.roomTypes.find((t) => t.id === choice.room_type_id)?.name ??
                   choice.room_type_code}

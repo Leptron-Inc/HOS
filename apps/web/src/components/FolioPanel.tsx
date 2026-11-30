@@ -43,8 +43,14 @@ interface Payment {
   readonly reference: string | null;
 }
 
+const MESSAGES: Readonly<Record<string, string>> = {
+  'payment.exceeds_balance': 'The payment is more than the amount still owed on the folio.',
+  'reservation.arrival_in_past': 'An arrival cannot be changed to a date before today.',
+};
 const describe = (e: unknown) =>
-  e instanceof ApiError ? `${e.code} (${e.status})` : 'The API could not be reached.';
+  e instanceof ApiError
+    ? (MESSAGES[e.code] ?? `${e.code} (${e.status})`)
+    : 'The API could not be reached.';
 const money = (amount: string, currency: string) =>
   `${currency} ${Number(amount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 

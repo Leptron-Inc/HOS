@@ -23,6 +23,7 @@ export type {
 } from 'kysely';
 export {
   ForbiddenStatementError,
+  lockResource,
   NestedTransactionError,
   TenantDatabase,
   type TenantTx,

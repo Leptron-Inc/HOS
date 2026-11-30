@@ -20,6 +20,7 @@
 | Card data | Never reaches HOS; only provider references and a verified signature (D-022) | PCI scope stays with the provider's hosted checkout |
 | Payment currency | The folio's currency; amounts must be representable in its minor units | No conversion until U-014 is decided |
 | Completion proof | Verified against the order HOS created; an invalid proof changes nothing (only a provider decline fails a payment) | A forged proof cannot fail someone else's payment |
+| Payment limit (decision D-3, 2026-12-01) | A payment may not exceed what is owed: the folio's charges (F1) less M5's captured (net of refunds) and recent pending online payments, checked under a per-folio lock (`payment.exceeds_balance`) | Overpayments are rejected; no deposits or guest credit |
 | Refund limit | Reserved in the same transaction as the refund; database check `refunded_amount <= amount`; a failed provider refund releases its reservation | Concurrent refunds cannot over-refund |
 | Refund authority | `payment:refund` requires fresh MFA | Approval rules (Q-15) can be added on top |
 | Idempotency | Offline and refund requests through the idempotency store; online start derives the payment ID from the Idempotency-Key | Retries never create a second payment or order |

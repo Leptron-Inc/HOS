@@ -243,6 +243,22 @@ export class ReservationService {
       };
     }
 
+    // Decision D-2: a past arrival is allowed only with a reason and an elevated permission.
+    const propertyDate = await this.today(propertyId);
+    const backdated = input.arrival < propertyDate;
+    const backdatedReason = input.backdated_reason?.trim() ?? null;
+    if (backdated) {
+      requirePermission('reservation:create_backdated', { propertyId });
+      if (backdatedReason === null || backdatedReason.length < 3)
+        throw new ValidationError([
+          { path: 'backdated_reason', message: 'required for an arrival before the property date' },
+        ]);
+    } else if (backdatedReason !== null) {
+      throw new ValidationError([
+        { path: 'backdated_reason', message: 'only for an arrival before the property date' },
+      ]);
+    }
+
     const guest = await this.guests.summaryOf(input.guest_id);
     if (guest === null || guest.status !== 'active')
       throw new ValidationError([{ path: 'guest_id', message: 'unknown or inactive guest' }]);
@@ -315,6 +331,21 @@ export class ReservationService {
             rate_plan_id: { after: row.rate_plan_id },
             total_amount: { after: row.total_amount },
           });
+          if (backdated && backdatedReason !== null)
+            await appendAudit(tx, RESERVATION_MANIFEST, {
+              table: 'backdated_creation',
+              action: 'reservation.backdated_created',
+              entityType: 'reservation',
+              entityId: row.id,
+              entityVersion: row.version,
+              propertyId,
+              changes: {
+                arrival: { after: row.arrival },
+                departure: { after: row.departure },
+                reason: { after: backdatedReason },
+                property_date: { after: propertyDate },
+              },
+            });
           await this.publish(tx, ReservationCreated, row);
         });
         break;
@@ -451,6 +482,9 @@ export class ReservationService {
       guest_id: changes.guest_id ?? r.guest_id,
       notes: changes.notes === undefined ? r.notes : changes.notes,
     };
+    // A past arrival needs the controlled creation path (decision D-2); it cannot be set by editing.
+    if (next.arrival !== r.arrival && next.arrival < (await this.today(propertyId)))
+      throw new StateConflictError('reservation.arrival_in_past');
     const stayChanged =
       next.arrival !== r.arrival ||
       next.departure !== r.departure ||
@@ -813,6 +847,11 @@ export class ReservationService {
     return this.today(propertyId);
   }
 
+  /** The property's calendar date at an instant (P8 time zone), for postings and stay facts. */
+  propertyDateOf(propertyId: string, instant: Date): Promise<string> {
+    return this.today(propertyId, instant);
+  }
+
   // ---------------------------------------------------------------- jobs and consumers
 
   /** Recovery job step: resumes a pending reservation or finishes pending inventory cleanup. */
@@ -1039,14 +1078,14 @@ export class ReservationService {
   }
 
   /** The property's calendar date (P8 time zone; UTC when none is configured). */
-  private async today(propertyId: string): Promise<string> {
+  private async today(propertyId: string, instant: Date = new Date()): Promise<string> {
     const zone = (await this.configuration.resolve(propertyId)).settings[TIME_ZONE.key]?.value;
     return new Intl.DateTimeFormat('en-CA', {
       timeZone: typeof zone === 'string' ? zone : 'UTC',
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
-    }).format(new Date());
+    }).format(instant);
   }
 
   private tx<T>(work: (tx: Tx) => Promise<T>): Promise<T> {

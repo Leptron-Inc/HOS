@@ -374,7 +374,11 @@ describe('Invariants under concurrency', () => {
   });
 
   it('no-show returns inventory; check-in before arrival is refused', async () => {
-    const past = await book({ arrival: day(-2), departure: day(1) });
+    const past = await book({
+      arrival: day(-2),
+      departure: day(1),
+      backdated_reason: 'Test: late entry of a stay that began earlier',
+    });
     expect(past.body.status).toBe('confirmed');
     const noShow = await act(past.body.id, 'no-show', past.body.version);
     expect(noShow.body.status).toBe('no_show');

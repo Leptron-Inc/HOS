@@ -28,6 +28,7 @@ const Create = z
     children: z.number().int().min(0).max(50).default(0),
     source: z.enum(['walk_in', 'phone', 'email', 'direct']),
     notes: text(2000).nullable().default(null),
+    backdated_reason: text(200, 3).nullable().default(null),
   })
   .refine((v) => v.departure > v.arrival, {
     message: 'departure must be after arrival',

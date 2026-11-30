@@ -471,6 +471,7 @@ export class PlatformServices {
             method: string;
             amount: string;
             currency: string;
+            business_date?: string;
           };
           const refund = envelope.type === 'payment.refunded';
           await this.folios.recordPaymentPosting(tx, {
@@ -482,6 +483,8 @@ export class PlatformServices {
             description: refund
               ? `Refund (${p.method.replace('_', ' ')})`
               : `Payment (${p.method.replace('_', ' ')})`,
+            business_date: p.business_date,
+            occurred_at: envelope.occurred_at,
           });
         },
       }),

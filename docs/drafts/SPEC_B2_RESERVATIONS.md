@@ -14,6 +14,7 @@ B2 owns the reservation lifecycle and runs the reservation process as recoverabl
 | Create, modify (dates, room type, guest, notes), cancel | Deposits, guarantees, prepayment (M5, Tier 3; tier note) |
 | One room per reservation (`ReservationRoom` with quantity 1) | Multi-room reservations vs groups (Q-01); group blocks |
 | Sources: `walk_in`, `phone`, `email`, `direct` (staff-entered) | OTA/GDS import (B4, Tier 4); online booking engine (needs M5) |
+| Past-dated arrival (decision D-2, 2026-12-01): needs `reservation:create_backdated` and a reason, audited; editing cannot move an arrival into the past | |
 | Confirm only after B1 commit (§6.1 invariant) | Packages (Q-02), add-ons (Q-03), special requests (Q-04) |
 | Room assignment, check-in, check-out, no-show (transitions started by O1 or the API) | Cancellation penalties and charges (F1, M5; policy terms in §5 recorded but not charged) |
 | Recovery job and reconciliation job (§6.1) | Corporate bookings (needs B3 corporate profiles) |

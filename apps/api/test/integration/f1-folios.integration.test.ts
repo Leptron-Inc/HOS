@@ -64,6 +64,8 @@ async function checkedIn(arrival: number, departure: number, room: number): Prom
       departure: day(departure),
       adults: 1,
       source: 'phone',
+      // A stay that began before today needs a reason (decision D-2); the administrator may back-date.
+      ...(arrival < 0 ? { backdated_reason: 'Test: stay that began before today' } : {}),
     },
   });
   expect(r.body.status).toBe('confirmed');

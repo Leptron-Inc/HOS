@@ -190,10 +190,10 @@ beforeAll(async () => {
     body: { kind: 'allowance', description: 'Noise', amount: '200', reason: 'Guest complaint' },
   });
 
-  // Payments: cash 3500, then a refund of 500.
+  // Payments: cash 3000 (the room charge, all that is owed on this folio; overpayment is refused), then a refund of 500.
   const cash = await call<{ id: string }>(h, 'POST', `${base()}/folios/${folioA.id}/payments`, {
     token: adminA,
-    body: { method: 'cash', amount: '3500', reference: 'R-1' },
+    body: { method: 'cash', amount: '3000', reference: 'R-1' },
   });
   paymentA = cash.body.id;
   await call(h, 'POST', `${base()}/payments/${paymentA}/refunds`, {
@@ -284,12 +284,12 @@ describe('Payments', () => {
   it('reports captured, refunded and net by method', async () => {
     const r = await report('payments');
     expect(r.body.rows).toEqual([
-      { date: day(0), method: 'cash', captured: '3500.00', refunded: '500.00', net: '3000.00' },
+      { date: day(0), method: 'cash', captured: '3000.00', refunded: '500.00', net: '2500.00' },
     ]);
     expect(r.body.totals).toMatchObject({
-      captured: '3500.00',
+      captured: '3000.00',
       refunded: '500.00',
-      net: '3000.00',
+      net: '2500.00',
     });
   });
 });
@@ -335,7 +335,7 @@ describe('Dashboard and the KPI catalogue', () => {
       adr: '3000.00',
       revpar: '1500.00',
     });
-    expect(d.body.sections.payments).toMatchObject({ captured: '3500.00', net: '3000.00' });
+    expect(d.body.sections.payments).toMatchObject({ captured: '3000.00', net: '2500.00' });
     expect(d.body.sections.housekeeping).toMatchObject({
       rooms_dirty: 0,
       tasks_completed_today: 1,

@@ -4,6 +4,15 @@ import type { Generated, ModuleManifest } from '../../kernel/public.js';
 export const RESERVATION_MANIFEST: ModuleManifest = {
   module: 'res',
   prefix: 'res_',
+  auditRecords: {
+    // A reservation created for an arrival before the property's current date (decision D-2).
+    backdated_creation: {
+      arrival: 'internal',
+      departure: 'internal',
+      reason: 'internal',
+      property_date: 'internal',
+    },
+  },
   tables: [
     {
       table: 'app.res_reservation',

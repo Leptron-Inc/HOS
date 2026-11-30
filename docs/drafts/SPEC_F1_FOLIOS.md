@@ -20,6 +20,7 @@
 | Rule | Default | Operational consequence |
 |---|---|---|
 | When a night is charged | Once the night has begun on the property calendar (P8 time zone) while the guest is in house | Staff see the charge for tonight from check-in onward |
+| Posting date (decision D-1, 2026-12-01) | Every posting is dated in the property's time zone (P8), including payments and refunds (stamped by M5), never the server's UTC date | Revenue, payments and the folio agree on the day across local midnight |
 | Early check-out | Nights from the check-out date on are not charged; the first night always is | Revenue for unused nights is not posted; a penalty policy (Tier 3) may change this |
 | Correction | Postings are never edited or deleted (no UPDATE/DELETE privilege); reversal or transfer creates new postings; each posting is corrected at most once (database-unique) | Errors are visible in the folio history |
 | Close | Only at a zero balance (conservative default for Q-32) | Until M5 exists, a folio with charges can close only after its charges are offset |

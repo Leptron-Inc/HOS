@@ -3,6 +3,7 @@ import {
   currentContext,
   IdempotencyKeyReuseError,
   isUniqueViolation,
+  lockResource,
   NotFoundError,
   publishEvent,
   StateConflictError,
@@ -35,6 +36,8 @@ type RefundRow = Selectable<PaymentTables['app.pay_refund']>;
 
 const NAMESPACE = '0b8e6c8a-2f0e-5c55-8d3e-3d1a9f6e2c71';
 const SCALE = 10_000n;
+/** An online payment still waiting for the guest counts against the folio's balance for this long. */
+const PENDING_ONLINE_HOLD_MS = 24 * 60 * 60 * 1000;
 const scaled = (v: string): bigint => {
   const [w = '0', f = ''] = v.split('.');
   return BigInt(w) * SCALE + BigInt(f.padEnd(4, '0').slice(0, 4));
@@ -131,8 +134,11 @@ export class PaymentService {
     requirePermission('payment:offline:record', { propertyId });
     const folio = await this.openFolio(propertyId, folioId);
     this.representable(input.amount, folio.currency);
+    const businessDate = await this.folios.propertyDate(propertyId, new Date());
+    const payable = await this.folios.payableCharges(propertyId, folio.id);
     return this.tx((tx) =>
       this.idempotency.run(tx, PAYMENT_MANIFEST, request, async () => {
+        await this.assertWithinOutstanding(tx, propertyId, folio.id, payable, input.amount);
         const row = await tx.db
           .insertInto('app.pay_payment')
           .values({
@@ -158,7 +164,7 @@ export class PaymentService {
           currency: { after: row.currency },
           status: { after: 'captured' },
         });
-        await this.publish(tx, PaymentCaptured, row);
+        await this.publish(tx, PaymentCaptured, row, businessDate);
         return { status: 201, headers: {}, body: paymentView(row) };
       }),
     );
@@ -200,6 +206,11 @@ export class PaymentService {
         body: this.startView(existing, provider),
       };
     }
+    const payable = await this.folios.payableCharges(propertyId, folio.id);
+    // Fail early, before the provider creates an order; the insert below checks again under the lock.
+    await this.tx((tx) =>
+      this.assertWithinOutstanding(tx, propertyId, folio.id, payable, input.amount),
+    );
     const order = await provider.createOrder({
       paymentId: id,
       amountMinor,
@@ -207,6 +218,7 @@ export class PaymentService {
     });
     try {
       const row = await this.tx(async (tx) => {
+        await this.assertWithinOutstanding(tx, propertyId, folio.id, payable, input.amount);
         const created = await tx.db
           .insertInto('app.pay_payment')
           .values({
@@ -281,6 +293,7 @@ export class PaymentService {
     // (otherwise anyone able to call this route could fail someone else's pending payment).
     if (!verified.ok && verified.code === 'signature_invalid')
       throw new StateConflictError('payment.proof_invalid');
+    const businessDate = await this.folios.propertyDate(propertyId, new Date());
     return paymentView(
       await this.tx(async (tx) => {
         const row = await this.load(tx, propertyId, paymentId, true);
@@ -315,7 +328,12 @@ export class PaymentService {
             status: { before: 'pending', after: updated.status },
             ...(verified.ok ? {} : { failure_code: { after: updated.failure_code } }),
           });
-          await this.publish(tx, verified.ok ? PaymentCaptured : PaymentFailed, updated);
+          await this.publish(
+            tx,
+            verified.ok ? PaymentCaptured : PaymentFailed,
+            updated,
+            businessDate,
+          );
           return updated;
         } catch (error) {
           // The same provider payment cannot be attached to two HOS payments.
@@ -335,6 +353,7 @@ export class PaymentService {
     request: IdempotentRequest,
   ): Promise<WriteResult> {
     requirePermission('payment:refund', { propertyId });
+    const businessDate = await this.folios.propertyDate(propertyId, new Date());
     const result = await this.tx((tx) =>
       this.idempotency.run(tx, PAYMENT_MANIFEST, request, async () => {
         const payment = await this.load(tx, propertyId, paymentId, true);
@@ -369,7 +388,8 @@ export class PaymentService {
         await this.audit(tx, reserved, 'payment.refund_reserved', {
           refunded_amount: { before: payment.refunded_amount, after: reserved.refunded_amount },
         });
-        if (offline) await this.publish(tx, PaymentRefunded, reserved, refund.id, refund.amount);
+        if (offline)
+          await this.publish(tx, PaymentRefunded, reserved, businessDate, refund.id, refund.amount);
         return { status: 201, headers: {}, body: refundView(refund) };
       }),
     );
@@ -408,6 +428,7 @@ export class PaymentService {
       else throw error; // transient: the refund stays pending, retried later
     }
     if (outcome.status === 'pending') return refundView(refund);
+    const businessDate = await this.folios.propertyDate(propertyId, new Date());
     return refundView(
       await this.tx(async (tx) => {
         const updated = await tx.db
@@ -434,7 +455,7 @@ export class PaymentService {
             refunded_amount: { before: locked.refunded_amount, after: released.refunded_amount },
           });
         } else {
-          await this.publish(tx, PaymentRefunded, locked, updated.id, updated.amount);
+          await this.publish(tx, PaymentRefunded, locked, businessDate, updated.id, updated.amount);
         }
         await this.auditRefund(
           tx,
@@ -453,6 +474,41 @@ export class PaymentService {
     if (folio === null) throw new NotFoundError();
     if (folio.status !== 'open') throw new StateConflictError('folio.closed');
     return folio;
+  }
+
+  /**
+   * A payment may not exceed what is still owed on the folio (decision D-3: overpayments are rejected;
+   * there are no deposits or guest credit). Owed = the folio's charges (F1) less what M5 has captured
+   * (net of refunds) or is waiting for on online payments started in the last day. M5's own records are
+   * used, not the folio's payment postings, because those arrive asynchronously. The per-folio lock makes
+   * concurrent payments take turns, so two requests cannot both fit into the same remaining balance.
+   * `payable` is read from F1 before this transaction (a module cannot open a second one).
+   */
+  private async assertWithinOutstanding(
+    tx: Tx,
+    propertyId: string,
+    folioId: string,
+    payable: string,
+    amount: string,
+  ): Promise<void> {
+    await lockResource(tx, `folio:${folioId}`);
+    const rows = await tx.db
+      .selectFrom('app.pay_payment')
+      .select(['amount', 'refunded_amount', 'status', 'created_at'])
+      .where('organization_id', '=', tx.context.tenant.organizationId)
+      .where('property_id', '=', propertyId)
+      .where('folio_id', '=', folioId)
+      .where('status', 'in', ['captured', 'pending'])
+      .limit(5000)
+      .execute();
+    const horizon = Date.now() - PENDING_ONLINE_HOLD_MS;
+    let committed = 0n;
+    for (const r of rows) {
+      if (r.status === 'captured') committed += scaled(r.amount) - scaled(r.refunded_amount);
+      else if (r.created_at.getTime() >= horizon) committed += scaled(r.amount);
+    }
+    const owed = payable.startsWith('-') ? 0n : scaled(payable);
+    if (scaled(amount) > owed - committed) throw new StateConflictError('payment.exceeds_balance');
   }
 
   private representable(amount: string, currency: string): bigint {
@@ -528,10 +584,12 @@ export class PaymentService {
     tx: Tx,
     contract: typeof PaymentCaptured | typeof PaymentRefunded,
     p: PaymentRow,
+    businessDate: string,
     refundId?: string,
     refundAmount?: string,
   ): Promise<void> {
     const base = {
+      business_date: businessDate,
       payment_id: p.id,
       folio_id: p.folio_id,
       reservation_id: p.reservation_id,

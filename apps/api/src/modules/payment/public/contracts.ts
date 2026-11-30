@@ -32,6 +32,11 @@ const paymentEvent = z.strictObject({
   method: z.string(),
   amount: z.string(),
   currency: z.string(),
+  /** The property's calendar date (P8 time zone) when it happened; optional, v1-compatible. */
+  business_date: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
 });
 export const PaymentCaptured = defineEvent({
   type: 'payment.captured',

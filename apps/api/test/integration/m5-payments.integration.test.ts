@@ -283,7 +283,12 @@ describe('Online payments (provider-neutral, local test provider)', () => {
       body: { proof },
     });
     expect(again.body.status).toBe('captured');
-    // The same provider payment cannot be attached to a second HOS payment.
+    // The same provider payment cannot be attached to a second HOS payment. (Payments may not exceed
+    // what is owed, so the folio first gets a further charge for the second online payment.)
+    await call(h, 'POST', `${base()}/folios/${f.id}/postings`, {
+      token: adminA,
+      body: { kind: 'charge', description: 'Minibar', amount: '10' },
+    });
     const other = await call<{ payment: Payment }>(
       h,
       'POST',
@@ -307,7 +312,7 @@ describe('Online payments (provider-neutral, local test provider)', () => {
     const r = await refund(id, '2000');
     expect(r.body.status).toBe('succeeded');
     await drain();
-    expect((await folio(f.id)).summary.balance).toBe('2000.0000');
+    expect((await folio(f.id)).summary.balance).toBe('2010.0000');
   });
 
   it('a declined payment is failed and posts nothing', async () => {

@@ -204,6 +204,10 @@ The Control Plane → cell workflow also ran end to end against the running API,
 
 
 
+**Checkpoint 8 (2026-12-01): validation defects D-1, D-2 and D-3 fixed and verified** ([docs/VALIDATION_FINDINGS_2026-12-01.md](docs/VALIDATION_FINDINGS_2026-12-01.md); module status: [docs/MODULE_TRACKER.md](docs/MODULE_TRACKER.md)).
+- **D-1:** folio postings (manual, payment, refund) and the check-out date use the property time zone, not the server's UTC date; M5 stamps an optional `business_date` on its payment events. **D-3:** a payment may not exceed what is owed (F1 charges less M5's own captured and pending amounts), under a per-folio lock; `409 payment.exceeds_balance`. **D-2:** a past arrival needs `reservation:create_backdated` and a reason, and is audited (`reservation.backdated_created`); editing cannot move an arrival into the past.
+- **Verified (Windows, Node 25.8.0):** API unit 103, integration 237/237 (24 files), web 22, Control Plane web 2, browser journey 20/20, repeated financial validation 14/14 on a fresh organization, isolation and roles intact. Not re-run: Linux, Node 26.
+
 ## Current deliverable
 **Milestone 1 step 1: engineering monorepo** (implemented 2026-11-27, not committed). The founder's step 1 instruction specified the stack: Node.js 26.13.1, pnpm 12.23.0, Turborepo 2.11.13, TypeScript 6.0.3, NestJS 12.6.2, React 19.3.1, Vite 8.3.8, Kysely 0.29.9, Vitest 5.1.1, dependency-cruiser 18.9.0, at the versions from the tooling validation report. Two dependencies were added because the task needed them: `@nestjs/platform-express` 12.6.2 (HTTP for the health endpoint) and Prettier 3.10.1 (formatting). Whether that instruction also approves the provisional §11 tools for the rest of the project is **not yet recorded** (see Next tasks).
 - **Engineering review corrections (2026-11-27):**

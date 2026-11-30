@@ -14,6 +14,12 @@ export const RESERVATION_PERMISSIONS = definePermissions([
     scopes: ['organization', 'property'],
   },
   {
+    code: 'reservation:create_backdated',
+    description:
+      "Create a reservation whose arrival is before the property's current date (needs a recorded reason)",
+    scopes: ['organization', 'property'],
+  },
+  {
     code: 'reservation:modify',
     description: 'Change dates, room type, guest, occupancy or notes of a reservation',
     scopes: ['organization', 'property'],
@@ -112,4 +118,6 @@ export interface CreateReservationInput {
   readonly children: number;
   readonly source: 'walk_in' | 'phone' | 'email' | 'direct';
   readonly notes: string | null;
+  /** Required, with `reservation:create_backdated`, when the arrival is before the property's date. */
+  readonly backdated_reason?: string | null;
 }

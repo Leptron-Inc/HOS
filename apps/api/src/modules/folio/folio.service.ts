@@ -122,7 +122,11 @@ export class FolioService {
     if (facts === null || (facts.status !== 'in_house' && facts.status !== 'checked_out'))
       return null;
     const today = await this.reservations.propertyToday(propertyId);
-    const checkoutDate = facts.checked_out_at?.toISOString().slice(0, 10) ?? null;
+    // The check-out date is the property's calendar date at the check-out instant, not the UTC date.
+    const checkoutDate =
+      facts.checked_out_at === null || facts.checked_out_at === undefined
+        ? null
+        : await this.reservations.propertyDateOf(propertyId, facts.checked_out_at);
     const due = Object.keys(facts.nightly_rates)
       .filter((night) => night >= facts.arrival && night < facts.departure)
       .filter((night) =>
@@ -163,7 +167,7 @@ export class FolioService {
   }
 
   /** Manual charge (folio:posting:manual) or allowance (folio:posting:adjust). Amount is positive. */
-  addPosting(
+  async addPosting(
     propertyId: string,
     folioId: string,
     input: {
@@ -181,6 +185,7 @@ export class FolioService {
       throw new ValidationError([{ path: 'amount', message: 'must be positive' }]);
     if (input.kind === 'allowance' && input.reason === null)
       throw new ValidationError([{ path: 'reason', message: 'required for an allowance' }]);
+    const businessDate = await this.reservations.propertyToday(propertyId);
     return this.tx((tx) =>
       this.idempotency.run(tx, FOLIO_MANIFEST, request, async () => {
         const folio = await this.lockOpen(tx, propertyId, folioId);
@@ -191,6 +196,7 @@ export class FolioService {
           reason: input.reason,
           corrects: null,
           transferGroup: null,
+          businessDate,
         });
         await this.recordPosting(tx, folio, posting, PostingCreated);
         return { status: 201, headers: {}, body: postingView(posting, false) };
@@ -199,7 +205,7 @@ export class FolioService {
   }
 
   /** Reverses a posting with an equal and opposite posting (never edits it). At most once. */
-  reverse(
+  async reverse(
     propertyId: string,
     folioId: string,
     postingId: string,
@@ -207,6 +213,7 @@ export class FolioService {
     request: IdempotentRequest,
   ): Promise<WriteResult> {
     requirePermission('folio:posting:adjust', { propertyId });
+    const businessDate = await this.reservations.propertyToday(propertyId);
     return this.tx((tx) =>
       this.idempotency.run(tx, FOLIO_MANIFEST, request, async () => {
         const folio = await this.lockOpen(tx, propertyId, folioId);
@@ -223,6 +230,7 @@ export class FolioService {
             reason,
             corrects: original.id,
             transferGroup: null,
+            businessDate,
           }),
         );
         await this.recordPosting(tx, folio, reversal, PostingReversed, original.kind);
@@ -232,7 +240,7 @@ export class FolioService {
   }
 
   /** Moves a posting to another open folio of the property in the same currency. At most once. */
-  transfer(
+  async transfer(
     propertyId: string,
     folioId: string,
     postingId: string,
@@ -241,6 +249,7 @@ export class FolioService {
   ): Promise<WriteResult> {
     requirePermission('folio:transfer', { propertyId });
     if (input.to_folio_id === folioId) throw new StateConflictError('folio.transfer_same_folio');
+    const businessDate = await this.reservations.propertyToday(propertyId);
     return this.tx((tx) =>
       this.idempotency.run(tx, FOLIO_MANIFEST, request, async () => {
         // Lock both folios in id order (no deadlock between opposite transfers).
@@ -268,6 +277,7 @@ export class FolioService {
             reason: input.reason,
             corrects: original.id,
             transferGroup: group,
+            businessDate,
           }),
         );
         const into = await this.insert(tx, target, {
@@ -277,6 +287,7 @@ export class FolioService {
           reason: input.reason,
           corrects: null,
           transferGroup: group,
+          businessDate,
         });
         await this.recordPosting(tx, source, out, null);
         await this.recordPosting(tx, target, into, null);
@@ -331,6 +342,31 @@ export class FolioService {
 
   // ---------------------------------------------------------------- internal interface for M5
 
+  /**
+   * What is owed on the folio before any payment: every posting except payments and refunds (room
+   * charges, charges, allowances, reversals, transfers). M5 limits payments to this amount less what
+   * M5 itself has already captured or is waiting for, because payment postings arrive asynchronously.
+   * No staff permission: M5 authorizes.
+   */
+  payableCharges(propertyId: string, folioId: string): Promise<string> {
+    return this.tx(async (tx) => {
+      const row = await tx.db
+        .selectFrom('app.fol_posting')
+        .select((eb) => eb.fn.coalesce(eb.fn.sum<string>('amount'), eb.val('0')).as('total'))
+        .where('organization_id', '=', tx.context.tenant.organizationId)
+        .where('property_id', '=', propertyId)
+        .where('folio_id', '=', folioId)
+        .where('kind', 'not in', ['payment', 'refund'])
+        .executeTakeFirstOrThrow();
+      return fromScaled(toScaled(String(row.total)));
+    });
+  }
+
+  /** The property's calendar date at an instant, for M5 to stamp its events (computed outside any transaction). */
+  propertyDate(propertyId: string, instant: Date): Promise<string> {
+    return this.reservations.propertyDateOf(propertyId, instant);
+  }
+
   /** The folio facts M5 needs to take a payment (no staff permission: M5 authorizes). */
   async facts(
     propertyId: string,
@@ -367,6 +403,10 @@ export class FolioService {
       amount: string;
       currency: string;
       description: string;
+      /** The property's calendar date of the payment or refund, set by M5 when it happened. */
+      business_date?: string | undefined;
+      /** Event time, used only for events published before business_date existed. */
+      occurred_at: string;
     },
   ): Promise<void> {
     const folio = await tx.db
@@ -376,6 +416,8 @@ export class FolioService {
       .where('id', '=', p.folio_id)
       .executeTakeFirst();
     if (folio === undefined) return;
+    // M5 stamps the property date on the event (a module cannot open a second transaction here).
+    const businessDate = p.business_date ?? p.occurred_at.slice(0, 10);
     const inserted = await tx.db
       .insertInto('app.fol_posting')
       .values({
@@ -387,7 +429,7 @@ export class FolioService {
         description: p.description,
         amount: p.kind === 'payment' ? fromScaled(-toScaled(p.amount)) : p.amount,
         currency: p.currency,
-        business_date: new Date().toISOString().slice(0, 10),
+        business_date: businessDate,
         source: 'automatic',
         source_ref: `${p.kind}:${p.source_id}`,
         created_by: tx.context.actor.id,
@@ -477,6 +519,8 @@ export class FolioService {
       reason: string | null;
       corrects: string | null;
       transferGroup: string | null;
+      /** The property's calendar date (P8 time zone) the posting belongs to. */
+      businessDate: string;
     },
   ): Promise<PostingRow> {
     return tx.db
@@ -490,7 +534,7 @@ export class FolioService {
         description: p.description,
         amount: p.amount,
         currency: folio.currency,
-        business_date: new Date().toISOString().slice(0, 10),
+        business_date: p.businessDate,
         source: 'manual',
         corrects_posting_id: p.corrects,
         transfer_group_id: p.transferGroup,

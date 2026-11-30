@@ -142,6 +142,8 @@ async function reserve(guest, code, arrival, departure, adults) {
     departure,
     adults,
     source: 'phone',
+    // A stay that began before today needs a reason and the back-dating permission (decision D-2).
+    ...(arrival < day(0) ? { backdated_reason: 'Seed data: stay that began before today' } : {}),
   });
 }
 await reserve(guests.Menon, 'DLX', day(0), day(2), 2);
