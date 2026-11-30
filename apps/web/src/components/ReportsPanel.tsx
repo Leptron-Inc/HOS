@@ -28,7 +28,7 @@ interface Report {
   readonly rows: readonly Readonly<Record<string, Cell>>[];
   readonly totals: Readonly<Record<string, Cell>>;
 }
-interface Dashboard {
+export interface Dashboard {
   readonly business_date: string;
   readonly data_as_of: string | null;
   readonly sections: {

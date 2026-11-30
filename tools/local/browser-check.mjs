@@ -260,6 +260,7 @@ try {
 
   // The reservation journey through the hotel workspace (seeded data; every value from the API).
   await check('front desk lists the seeded arrival and in-house guest', async () => {
+    await clickButton('Front desk'); // the workspace opens on the dashboard
     await waitFor(hasText('Arrivals (1)'), 'arrivals list');
     await waitFor(hasText('In house (1)'), 'in-house list');
   });

@@ -96,6 +96,7 @@ describe('Property workspace', () => {
         propertyName="Harbour View"
       />,
     );
+    fireEvent.click(await screen.findByRole('button', { name: 'Front desk' }));
     expect(await screen.findByText('No arrivals.')).toBeDefined();
     fireEvent.click(screen.getByRole('button', { name: 'New reservation' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Search availability' }));
@@ -142,6 +143,7 @@ describe('Property workspace', () => {
         propertyName="Harbour View"
       />,
     );
+    fireEvent.click(await screen.findByRole('button', { name: 'Front desk' }));
     expect(await screen.findByText('forbidden (403)')).toBeDefined();
     fireEvent.click(screen.getByRole('button', { name: 'New reservation' }));
     expect(await screen.findByText(/No active rate plan/)).toBeDefined();

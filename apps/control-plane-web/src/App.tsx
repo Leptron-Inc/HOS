@@ -11,6 +11,7 @@ import {
   type ProvisioningRequest,
 } from './api';
 import { createSession, currentPath } from './auth/session';
+import { Icon } from './icons';
 
 const CELL_WEB_URL = import.meta.env.VITE_CELL_WEB_URL ?? 'http://127.0.0.1:5173';
 const PERMISSIONS = [
@@ -20,6 +21,18 @@ const PERMISSIONS = [
   'cp:operator:manage',
   'cp:audit:read',
 ];
+const PERMISSION_LABELS: Readonly<Record<string, [string, string]>> = {
+  'cp:customer:read': ['View customers', 'See organizations, properties and provisioning history'],
+  'cp:customer:manage': ['Manage customers', 'Create organizations and retry provisioning'],
+  'cp:property:provision': [
+    'Provision properties',
+    'Add properties, change status and configuration',
+  ],
+  'cp:operator:manage': ['Manage operators', 'Grant, revoke and restore operator access'],
+  'cp:audit:read': ['Read audit', 'View and verify the Control Plane audit trail'],
+};
+const permissionLabel = (code: string) => PERMISSION_LABELS[code]?.[0] ?? code;
+
 type View =
   | { name: 'organizations' }
   | { name: 'organization'; id: string }
@@ -77,97 +90,131 @@ export function App() {
   }, [token]);
 
   const can = (permission: string) => me?.permissions.includes(permission) === true;
-  return (
-    <div className="shell">
-      <header className="shell__header">
-        <div className="brand">
-          <span className="brand__mark" aria-hidden="true">
-            L
-          </span>
-          <div>
-            <p className="brand__name">Leptron Control Plane</p>
-            <p className="brand__tagline">Customers, properties and provisioning</p>
-          </div>
+  const brand = (
+    <div className="brand">
+      <span className="brand__mark" aria-hidden="true">
+        L
+      </span>
+      <div>
+        <p className="brand__name">Leptron Control Plane</p>
+        <p className="brand__tagline">Customers, properties and provisioning</p>
+      </div>
+    </div>
+  );
+  const nav = (name: View['name'], label: string, icon: string, target: View, active: boolean) => (
+    <button
+      key={name}
+      type="button"
+      className={active ? 'nav__item nav__item--active' : 'nav__item'}
+      aria-current={active ? 'page' : undefined}
+      onClick={() => setView(target)}
+    >
+      <Icon name={icon} />
+      <span className="nav__text">{label}</span>
+    </button>
+  );
+  const initials = (me?.display_name ?? '?')
+    .split(/\s+/)
+    .map((w) => w[0] ?? '')
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+
+  const body = completing ? (
+    <p className="muted">Signing in…</p>
+  ) : token === null ? (
+    <SignIn
+      available={auth !== null}
+      error={error}
+      onSignIn={() => void auth?.signIn(currentPath(), 'login')}
+    />
+  ) : me === null ? (
+    error !== null ? (
+      <section className="panel">
+        <h1>No access</h1>
+        <ErrorText text={error} />
+        <div className="actions">
+          <button type="button" onClick={signOut}>
+            Sign in as someone else
+          </button>
         </div>
-        {me !== null && (
-          <nav className="header__actions" aria-label="Main">
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => setView({ name: 'organizations' })}
-            >
-              Organizations
-            </button>
-            {can('cp:operator:manage') && (
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => setView({ name: 'operators' })}
-              >
-                Operators
-              </button>
+      </section>
+    ) : (
+      <p className="muted">Loading…</p>
+    )
+  ) : view.name === 'organizations' ? (
+    <Organizations
+      token={token}
+      canManage={can('cp:customer:manage')}
+      open={(id) => setView({ name: 'organization', id })}
+    />
+  ) : view.name === 'organization' ? (
+    <OrganizationDetail
+      token={token}
+      id={view.id}
+      canProvision={can('cp:property:provision')}
+      canManage={can('cp:customer:manage')}
+      back={() => setView({ name: 'organizations' })}
+    />
+  ) : view.name === 'operators' ? (
+    <Operators token={token} self={me.subject} />
+  ) : (
+    <Audit token={token} />
+  );
+
+  if (token === null || me === null) {
+    return (
+      <div className="auth">
+        <div className="auth__card">
+          {brand}
+          {body}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="app">
+      <aside className="sidebar">
+        {brand}
+        <p className="sidebar__label">Manage</p>
+        <nav className="nav" aria-label="Main">
+          {nav(
+            'organizations',
+            'Organizations',
+            'organizations',
+            { name: 'organizations' },
+            view.name === 'organizations' || view.name === 'organization',
+          )}
+          {can('cp:operator:manage') &&
+            nav(
+              'operators',
+              'Operators',
+              'operators',
+              { name: 'operators' },
+              view.name === 'operators',
             )}
-            {can('cp:audit:read') && (
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => setView({ name: 'audit' })}
-              >
-                Audit
-              </button>
-            )}
+          {can('cp:audit:read') &&
+            nav('audit', 'Audit', 'audit', { name: 'audit' }, view.name === 'audit')}
+        </nav>
+        <div className="sidebar__foot">Leptron staff only</div>
+      </aside>
+      <div className="main">
+        <header className="topbar">
+          <div className="topbar__context">
+            <h2 className="topbar__title">Control Plane</h2>
+          </div>
+          <div className="header__actions">
             <span className="muted">{me.display_name}</span>
+            <span className="avatar" aria-hidden="true">
+              {initials}
+            </span>
             <button type="button" className="secondary" onClick={signOut}>
               Sign out
             </button>
-          </nav>
-        )}
-      </header>
-      <main className="shell__main">
-        {completing ? (
-          <p className="muted">Signing in…</p>
-        ) : token === null ? (
-          <SignIn
-            available={auth !== null}
-            error={error}
-            onSignIn={() => void auth?.signIn(currentPath(), 'login')}
-          />
-        ) : me === null ? (
-          error !== null ? (
-            <section className="panel">
-              <h1>No access</h1>
-              <ErrorText text={error} />
-              <div className="actions">
-                <button type="button" onClick={signOut}>
-                  Sign in as someone else
-                </button>
-              </div>
-            </section>
-          ) : (
-            <p className="muted">Loading…</p>
-          )
-        ) : view.name === 'organizations' ? (
-          <Organizations
-            token={token}
-            canManage={can('cp:customer:manage')}
-            open={(id) => setView({ name: 'organization', id })}
-          />
-        ) : view.name === 'organization' ? (
-          <OrganizationDetail
-            token={token}
-            id={view.id}
-            canProvision={can('cp:property:provision')}
-            canManage={can('cp:customer:manage')}
-          />
-        ) : view.name === 'operators' ? (
-          <Operators token={token} self={me.subject} />
-        ) : (
-          <Audit token={token} />
-        )}
-      </main>
-      <footer className="shell__footer">
-        <span>© Leptron · Control Plane (Leptron staff only)</span>
-      </footer>
+          </div>
+        </header>
+        <main className="content">{body}</main>
+      </div>
     </div>
   );
 }
@@ -232,17 +279,13 @@ function Organizations({
       {created !== null && (
         <InvitationNotice organization={created.organization} invitation={created.invitation} />
       )}
-      {canManage && (
-        <CreateOrganization
-          token={token}
-          onCreated={(result) => {
-            setCreated(result);
-            load();
-          }}
-        />
-      )}
       <section className="panel" aria-labelledby="orgs">
         <h1 id="orgs">Customer organizations</h1>
+        <p className="muted">
+          {rows === null
+            ? 'Loading organizations'
+            : `${rows.length} ${rows.length === 1 ? 'organization' : 'organizations'}, ${rows.filter((o) => o.provisioning_status === 'provisioned').length} provisioned`}
+        </p>
         <ErrorText text={error} />
         {rows === null ? (
           <p className="muted">Loading…</p>
@@ -279,6 +322,15 @@ function Organizations({
           </table>
         )}
       </section>
+      {canManage && (
+        <CreateOrganization
+          token={token}
+          onCreated={(result) => {
+            setCreated(result);
+            load();
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -385,11 +437,13 @@ function OrganizationDetail({
   id,
   canProvision,
   canManage,
+  back,
 }: {
   token: string;
   id: string;
   canProvision: boolean;
   canManage: boolean;
+  back: () => void;
 }) {
   const [data, setData] = useState<{
     organization: Organization;
@@ -430,14 +484,28 @@ function OrganizationDetail({
   return (
     <div className="stack">
       <section className="panel" aria-labelledby="org">
+        <div className="crumbs">
+          <button type="button" className="link" onClick={back}>
+            Organizations
+          </button>
+          <span aria-hidden="true">/</span>
+          <span>{org.display_name}</span>
+        </div>
         <h1 id="org">{org.display_name}</h1>
-        <p>
-          Cell <strong>{org.cell_id}</strong> · provisioning{' '}
-          <Badge value={org.provisioning_status} /> · first administrator{' '}
-          {org.first_administrator_name}
-          {org.invitation_issued_at !== null &&
-            ` (invitation issued ${new Date(org.invitation_issued_at).toLocaleString()})`}
-        </p>
+        <dl className="kv">
+          <dt>Cell</dt>
+          <dd>{org.cell_id}</dd>
+          <dt>Provisioning</dt>
+          <dd>
+            <Badge value={org.provisioning_status} />
+          </dd>
+          <dt>First administrator</dt>
+          <dd>
+            {org.first_administrator_name}
+            {org.invitation_issued_at !== null &&
+              ` (invitation issued ${new Date(org.invitation_issued_at).toLocaleString()})`}
+          </dd>
+        </dl>
         {org.last_error !== null && <p className="error">Last error: {org.last_error}</p>}
         {canManage && org.provisioning_status !== 'provisioned' && (
           <div className="actions">
@@ -813,9 +881,17 @@ function Operators({ token, self }: { token: string; self: string }) {
                 <tr key={g.subject}>
                   <td>
                     {g.display_name}
-                    <div className="muted">{g.subject}</div>
+                    <div className="muted mono">{g.subject}</div>
                   </td>
-                  <td>{g.permissions.join(', ')}</td>
+                  <td>
+                    <div className="chips">
+                      {g.permissions.map((p) => (
+                        <span key={p} className="chip" title={p}>
+                          {permissionLabel(p)}
+                        </span>
+                      ))}
+                    </div>
+                  </td>
                   <td>
                     <Badge value={g.status} />
                   </td>
@@ -880,8 +956,11 @@ function Operators({ token, self }: { token: string; self: string }) {
                   onChange={(e) =>
                     setPerms(e.target.checked ? [...perms, p] : perms.filter((x) => x !== p))
                   }
-                />{' '}
-                {p}
+                />
+                <span className="perm">
+                  <span>{p}</span>
+                  <small>{PERMISSION_LABELS[p]?.[1]}</small>
+                </span>
               </label>
             ))}
           </fieldset>
@@ -932,8 +1011,10 @@ function Audit({ token }: { token: string }) {
               <tr key={r.sequence} title={`correlation ${r.correlation_id}`}>
                 <td>{r.sequence}</td>
                 <td>{new Date(r.recorded_at).toLocaleString()}</td>
-                <td>{r.actor_subject}</td>
-                <td>{r.action}</td>
+                <td className="mono">{r.actor_subject}</td>
+                <td>
+                  <span className="chip">{r.action}</span>
+                </td>
                 <td>
                   {r.entity_type} {r.entity_id.slice(0, 8)}
                 </td>

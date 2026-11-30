@@ -159,43 +159,23 @@ export function Workspace(props: { readonly baseUrl: string; readonly token: str
         </label>
       )}
       {organization !== null && (
-        <section className="panel" aria-labelledby="org-heading">
+        <div className="org-header">
           <h1 id="org-heading">{organization.display_name}</h1>
-          <p>
-            Organization status: <span className="badge">{organization.status}</span>
-          </p>
-          <h2>Properties</h2>
-          {properties.length === 0 ? (
-            <p className="muted">No properties have been provisioned yet.</p>
-          ) : (
-            <table>
-              <thead>
-                <tr>
-                  <th>Property</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
+          <span className={`badge badge--${organization.status}`}>{organization.status}</span>
+          {properties.length > 1 && (
+            <label className="field field--inline">
+              Property
+              <select value={propertyId ?? ''} onChange={(e) => setPropertyId(e.target.value)}>
                 {properties.map((p) => (
-                  <tr
-                    key={p.id}
-                    className={p.id === propertyId ? 'selected' : undefined}
-                    onClick={() => setPropertyId(p.id)}
-                  >
-                    <td>
-                      <button type="button" className="link" onClick={() => setPropertyId(p.id)}>
-                        {p.display_name}
-                      </button>
-                    </td>
-                    <td>
-                      <span className={`badge badge--${p.status}`}>{p.status}</span>
-                    </td>
-                  </tr>
+                  <option key={p.id} value={p.id}>
+                    {p.display_name}
+                  </option>
                 ))}
-              </tbody>
-            </table>
+              </select>
+            </label>
           )}
-        </section>
+          {properties.length === 0 && <span>No properties have been provisioned yet.</span>}
+        </div>
       )}
       {organization !== null && propertyId !== null && (
         <PropertyWorkspace
@@ -208,8 +188,8 @@ export function Workspace(props: { readonly baseUrl: string; readonly token: str
         />
       )}
       {configuration !== null && (
-        <section className="panel" aria-labelledby="config-heading">
-          <h2 id="config-heading">Effective configuration</h2>
+        <details className="panel">
+          <summary id="config-heading">Effective configuration</summary>
           <p className="muted">
             {configuration.template === null
               ? 'No provisioning template applied.'
@@ -236,7 +216,7 @@ export function Workspace(props: { readonly baseUrl: string; readonly token: str
               ))}
             </tbody>
           </table>
-        </section>
+        </details>
       )}
     </div>
   );

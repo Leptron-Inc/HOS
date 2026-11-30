@@ -54,53 +54,75 @@ export function App() {
     setInvitation(null);
   };
 
-  return (
-    <div className="shell">
-      <header className="shell__header">
-        <div className="brand">
-          <span className="brand__mark" aria-hidden="true">
-            H
-          </span>
-          <div>
-            <p className="brand__name">HOS</p>
-            <p className="brand__tagline">Hotel operating system by Leptron</p>
+  const signedIn = token !== null && !completing && invitation === null;
+  const brand = (
+    <div className="brand">
+      <span className="brand__mark" aria-hidden="true">
+        H
+      </span>
+      <div>
+        <p className="brand__name">HOS</p>
+        <p className="brand__tagline">Hotel operating system by Leptron</p>
+      </div>
+    </div>
+  );
+
+  if (!signedIn || token === null) {
+    return (
+      <div className="auth">
+        <div className="auth__card">
+          {brand}
+          {completing ? (
+            <p className="muted">Signing in…</p>
+          ) : token === null ? (
+            <SignIn
+              available={auth !== null}
+              error={signInError}
+              onSignIn={() => void auth?.signIn(currentPath())}
+            />
+          ) : (
+            invitation !== null && (
+              <AcceptInvitation
+                baseUrl={apiBaseUrl}
+                token={token}
+                organizationId={invitation.organizationId}
+                invitation={invitation.token}
+                onDone={invitationDone}
+              />
+            )
+          )}
+          <div className="actions">
+            <ApiStatus baseUrl={apiBaseUrl} />
           </div>
         </div>
-        <div className="header__actions">
-          <ApiStatus baseUrl={apiBaseUrl} />
-          {token !== null && (
+      </div>
+    );
+  }
+
+  return (
+    <div className="app">
+      <aside className="sidebar">
+        {brand}
+        <p className="sidebar__label">Property</p>
+        <div className="nav" id="app-nav" />
+        <div className="sidebar__foot">© Leptron</div>
+      </aside>
+      <div className="main">
+        <header className="topbar">
+          <div className="topbar__context">
+            <h2 className="topbar__title">Hotel operations</h2>
+          </div>
+          <div className="header__actions">
+            <ApiStatus baseUrl={apiBaseUrl} />
             <button type="button" className="secondary" onClick={signOut}>
               Sign out
             </button>
-          )}
-        </div>
-      </header>
-
-      <main className="shell__main">
-        {completing ? (
-          <p className="muted">Signing in…</p>
-        ) : token === null ? (
-          <SignIn
-            available={auth !== null}
-            error={signInError}
-            onSignIn={() => void auth?.signIn(currentPath())}
-          />
-        ) : invitation !== null ? (
-          <AcceptInvitation
-            baseUrl={apiBaseUrl}
-            token={token}
-            organizationId={invitation.organizationId}
-            invitation={invitation.token}
-            onDone={invitationDone}
-          />
-        ) : (
+          </div>
+        </header>
+        <main className="content">
           <Workspace baseUrl={apiBaseUrl} token={token} />
-        )}
-      </main>
-
-      <footer className="shell__footer">
-        <span>© Leptron</span>
-      </footer>
+        </main>
+      </div>
     </div>
   );
 }

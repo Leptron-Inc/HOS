@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { ApiError, apiFetch } from '../api/client';
+import { DashboardPanel } from './DashboardPanel';
 import { FolioPanel } from './FolioPanel';
 import { FrontDeskPanel } from './FrontDeskPanel';
 import { HousekeepingPanel } from './HousekeepingPanel';
+import { Icon } from './icons';
 import { ReportsPanel } from './ReportsPanel';
 
 /**
@@ -83,7 +86,7 @@ interface Guest {
   readonly merged_into: string | null;
   readonly version: number;
 }
-type Tab = 'desk' | 'reservations' | 'new' | 'guests' | 'housekeeping' | 'reports';
+type Tab = 'dashboard' | 'desk' | 'reservations' | 'new' | 'guests' | 'housekeeping' | 'reports';
 
 const describe = (e: unknown) =>
   e instanceof ApiError ? `${e.code} (${e.status})` : 'The API could not be reached.';
@@ -143,7 +146,7 @@ export function PropertyWorkspace(
 function PropertyWorkspaceFor(props: Ctx & { readonly propertyName: string }) {
   const ctx: Ctx = props;
   const data = usePropertyData(ctx);
-  const [tab, setTab] = useState<Tab>('desk');
+  const [tab, setTab] = useState<Tab>('dashboard');
   const [reservationId, setReservationId] = useState<string | null>(null);
   const [guestId, setGuestId] = useState<string | null>(null);
   const typeName = (id: string) => data.roomTypes.find((t) => t.id === id)?.name ?? '—';
@@ -173,6 +176,7 @@ function PropertyWorkspaceFor(props: Ctx & { readonly propertyName: string }) {
     );
   else if (guestId !== null)
     body = <GuestDetail ctx={ctx} id={guestId} open={open} back={() => setGuestId(null)} />;
+  else if (tab === 'dashboard') body = <DashboardPanel {...ctx} go={go} />;
   else if (tab === 'desk')
     body = (
       <FrontDeskPanel {...ctx} roomTypes={data.roomTypes} ratePlans={data.ratePlans} open={open} />
@@ -191,33 +195,43 @@ function PropertyWorkspaceFor(props: Ctx & { readonly propertyName: string }) {
   else if (tab === 'housekeeping') body = <HousekeepingPanel {...ctx} />;
   else if (tab === 'reports') body = <ReportsPanel {...ctx} />;
   else body = <Guests ctx={ctx} openGuest={openGuest} />;
+  const items = [
+    ['dashboard', 'Dashboard'],
+    ['desk', 'Front desk'],
+    ['reservations', 'Reservations'],
+    ['new', 'New reservation'],
+    ['guests', 'Guests'],
+    ['housekeeping', 'Housekeeping'],
+    ['reports', 'Reports'],
+  ] as const;
+  const here = (key: Tab) => tab === key && reservationId === null && guestId === null;
+  const nav = (
+    <nav className="nav" aria-label="Property workspace">
+      {items.map(([key, label]) => (
+        <button
+          key={key}
+          type="button"
+          className={here(key) ? 'nav__item nav__item--active' : 'nav__item'}
+          aria-current={here(key) ? 'page' : undefined}
+          onClick={() => go(key)}
+        >
+          <Icon name={key} />
+          <span className="nav__text">{label}</span>
+        </button>
+      ))}
+    </nav>
+  );
+  // In the application shell the navigation lives in the sidebar; standalone it stays inline.
+  const sidebar = document.getElementById('app-nav');
   return (
-    <section className="panel" aria-labelledby="property-heading">
-      <h1 id="property-heading">{props.propertyName}</h1>
-      <nav className="tabs" aria-label="Property workspace">
-        {(
-          [
-            ['desk', 'Front desk'],
-            ['reservations', 'Reservations'],
-            ['new', 'New reservation'],
-            ['guests', 'Guests'],
-            ['housekeeping', 'Housekeeping'],
-            ['reports', 'Reports'],
-          ] as const
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            className={
-              tab === key && reservationId === null && guestId === null ? 'tab tab--active' : 'tab'
-            }
-            aria-current={tab === key ? 'page' : undefined}
-            onClick={() => go(key)}
-          >
-            {label}
-          </button>
-        ))}
-      </nav>
+    <section className="stack" aria-labelledby="property-heading">
+      <div className="page-header">
+        <div>
+          <h1 id="property-heading">{props.propertyName}</h1>
+          <p>Business date {props.businessDate}</p>
+        </div>
+      </div>
+      {sidebar === null ? <div className="tabs">{nav}</div> : createPortal(nav, sidebar)}
       <Problem text={data.error} />
       {body}
     </section>
