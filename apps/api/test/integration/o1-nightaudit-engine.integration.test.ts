@@ -226,6 +226,24 @@ async function userWith(subject: string, code: string, permissions: string[]): P
   });
   return tokenValue;
 }
+/** A direct database change as an operator would make it: the history triggers need the audit context. */
+async function asOperator(sql: string, args: unknown[]): Promise<void> {
+  const client = await admin.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      "SELECT set_config('hos.correlation_id', $1, true), set_config('hos.actor_id', $2, true), set_config('hos.organization_id', $3, true), set_config('hos.property_scope', 'all', true), set_config('hos.property_ids', '{}', true), set_config('hos.actor_realm', 'hotel_employee', true)",
+      [uuidv7(), uuidv7(), orgA],
+    );
+    await client.query(sql, args);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
 const count = async (sql: string, args: unknown[]): Promise<number> =>
   Number((await admin.query<{ n: string }>(sql, args)).rows[0]?.n);
 
@@ -304,6 +322,9 @@ let s1: Res; // in house three nights from day 0
 let s2: Res; // confirmed arrival on day 0 that never comes
 let s3: Res; // in house for one night from day 0
 let runnerToken: string;
+let s4: Res; // in house, its room taken away by the Day 0 scenario
+let s4Room: string | undefined;
+let roomCheck: string | undefined;
 
 describe('Day 0: findings, overrides and the first close', () => {
   it('lists every finding with its severity, records and a way to resolve it', async () => {
@@ -311,6 +332,26 @@ describe('Day 0: findings, overrides and the first close', () => {
     s1 = await stay(realToday, 3, true);
     s2 = await stay(realToday, 1, false);
     s3 = await stay(realToday, 1, true);
+    s4 = await stay(realToday, 1, true); // loses its room below: a record the audit cannot reconcile
+    await folioOf(s4.id);
+    s4Room = (
+      await admin.query<{ r: string }>(
+        'SELECT assigned_room_id AS r FROM app.res_reservation WHERE id = $1',
+        [s4.id],
+      )
+    ).rows[0]?.r;
+    // The database refuses an in-house stay without a room, so the invalid record the audit must still
+    // catch is simulated by lifting that constraint on this throwaway database (restored below).
+    roomCheck = (
+      await admin.query<{ d: string }>(
+        "SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname = 'res_reservation_check1' AND conrelid = 'app.res_reservation'::regclass",
+      )
+    ).rows[0]?.d;
+    await admin.query('ALTER TABLE app.res_reservation DROP CONSTRAINT res_reservation_check1');
+    await asOperator(
+      'UPDATE app.res_reservation SET assigned_room_id = NULL, version = version + 1 WHERE id = $1',
+      [s4.id],
+    );
     const f1 = await folioOf(s1.id);
     // A payment whose folio posting the worker has not made yet: a reconciliation difference.
     expect(
@@ -338,10 +379,17 @@ describe('Day 0: findings, overrides and the first close', () => {
       type: 'reservation',
       id: s2.id,
     });
-    expect(byCode.get('payment_postings_mismatch')).toMatchObject({
+    expect(byCode.get('in_house_without_room')).toMatchObject({
       severity: 'blocker',
+      count: 1,
       overridable: true,
       resolved_by: 'override',
+    });
+    // A difference between M5 and the folios is never something to close over.
+    expect(byCode.get('payment_postings_mismatch')).toMatchObject({
+      severity: 'blocker',
+      overridable: false,
+      resolved_by: 'staff',
     });
     expect(byCode.get('room_charges_unposted')).toMatchObject({
       severity: 'info',
@@ -352,11 +400,15 @@ describe('Day 0: findings, overrides and the first close', () => {
       expect(e.resolution.length).toBeGreaterThan(5);
       expect(['blocker', 'warning', 'info']).toContain(e.severity);
     }
-    expect(s.blockers).toEqual(['arrivals_pending', 'payment_postings_mismatch']);
+    expect(s.blockers).toEqual([
+      'arrivals_pending',
+      'in_house_without_room',
+      'payment_postings_mismatch',
+    ]);
     expect(s.audit_state).toBe('needs_resolution');
   });
 
-  it('refuses to close over a blocker, and refuses an override from someone not allowed to give it', async () => {
+  it('refuses to close over a blocker, an override nobody may give, and a payment mismatch', async () => {
     runnerToken = await userWith('engine-runner', 'night_runner', [
       'frontdesk:night_audit:read',
       'frontdesk:night_audit:run',
@@ -366,21 +418,31 @@ describe('Day 0: findings, overrides and the first close', () => {
     ]);
     const bare = await close({ business_date: realToday, mark_no_shows: true });
     expect(bare.status).toBe(409);
-    expect(bare.body.code).toBe('frontdesk.payment_postings_mismatch');
+    expect(bare.body.code).toBe('frontdesk.in_house_without_room');
     const withOverride = {
       business_date: realToday,
       mark_no_shows: true,
       overrides: [
-        { code: 'payment_postings_mismatch', reason: 'Worker is behind; checked by hand' },
+        { code: 'in_house_without_room', reason: 'Room being re-keyed; checked by hand' },
       ],
     };
     expect((await close(withOverride, runnerToken)).status).toBe(403); // no override permission
-    // The override needs a reason of substance, from the holder of the permission.
+    // The override needs a reason of substance.
     const noReason = await close({
       ...withOverride,
-      overrides: [{ code: 'payment_postings_mismatch', reason: ' ' }],
+      overrides: [{ code: 'in_house_without_room', reason: ' ' }],
     });
     expect(noReason.status).toBeGreaterThanOrEqual(400);
+    // With that blocker overridden the payment mismatch still stops the close, and no override covers it.
+    const mismatch = await close({
+      ...withOverride,
+      overrides: [
+        ...withOverride.overrides,
+        { code: 'payment_postings_mismatch', reason: 'Please close anyway' },
+      ],
+    });
+    expect(mismatch.status).toBe(409);
+    expect(mismatch.body.code).toBe('frontdesk.payment_postings_mismatch');
     expect((await status()).business_date).toBe(realToday);
     expect(
       await count('SELECT count(*)::text AS n FROM app.fd_business_day WHERE property_id = $1', [
@@ -390,6 +452,7 @@ describe('Day 0: findings, overrides and the first close', () => {
   });
 
   it('closes with an authorized override: no-show marked, missing night posted once, everything recorded', async () => {
+    await drain(); // the worker catches up: the payment is on the folio
     // A room night is missing again (reading the folios restored it), so the audit has it to post.
     await admin.query(
       'DELETE FROM app.fol_posting WHERE source_ref = $1 AND folio_id = (SELECT id FROM app.fol_folio WHERE reservation_id = $2)',
@@ -399,7 +462,7 @@ describe('Day 0: findings, overrides and the first close', () => {
       business_date: realToday,
       mark_no_shows: true,
       overrides: [
-        { code: 'payment_postings_mismatch', reason: 'Worker is behind; checked by hand' },
+        { code: 'in_house_without_room', reason: 'Room being re-keyed; checked by hand' },
       ],
     });
     expect(closed.status).toBe(201);
@@ -419,23 +482,26 @@ describe('Day 0: findings, overrides and the first close', () => {
         f.postings.filter((p) => p.kind === 'room_charge' && p.business_date === realToday),
       ).toHaveLength(1);
     }
-    // The run, the override and the unresolved difference are on the record, not hidden.
+    // The run and the override are on the record, not hidden.
     const [run] = await runs();
     expect(run).toMatchObject({ business_date: realToday, attempt: 1, status: 'completed' });
-    expect(run?.overrides).toMatchObject([{ code: 'payment_postings_mismatch' }]);
+    expect(run?.overrides).toMatchObject([{ code: 'in_house_without_room' }]);
     expect(run?.steps.room_charges?.nights_posted).toBe(1);
     const snap = await snapshot(realToday);
-    expect(snap.body.figures.reconciliation.discrepancies).toHaveLength(1);
-    expect(snap.body.figures.overrides).toMatchObject([{ code: 'payment_postings_mismatch' }]);
+    expect(snap.body.figures.reconciliation.discrepancies).toEqual([]);
+    expect(snap.body.figures.overrides).toMatchObject([{ code: 'in_house_without_room' }]);
+    expect(snap.body.checksum_valid).toBe(true);
+    expect(snap.body.postings_unchanged).toBe(true);
     const next = await status();
     expect(next).toMatchObject({ business_date: addDays(realToday, 1), mode: 'business_day' });
-  });
-
-  it('a payment posting that reaches a closed date afterwards shows up as a change to the closed day', async () => {
-    await drain(); // the worker catches up: the payment is stamped with the date it was taken (day 0)
-    const snap = await snapshot(realToday);
-    expect(snap.body.checksum_valid).toBe(true); // the snapshot itself never changed
-    expect(snap.body.postings_unchanged).toBe(false); // but the date's postings have: visible, not silent
+    // The room is given back, so later days start without that blocker.
+    await asOperator(
+      'UPDATE app.res_reservation SET assigned_room_id = $2, version = version + 1 WHERE id = $1',
+      [s4.id, s4Room],
+    );
+    await admin.query(
+      `ALTER TABLE app.res_reservation ADD CONSTRAINT res_reservation_check1 ${roomCheck}`,
+    );
   });
 });
 
@@ -490,7 +556,7 @@ describe('Day 1: reconciliation figures and snapshot integrity', () => {
       { currency: 'INR', captured: '2000.0000', refunded: '500.0000' },
     ]);
     // Outstanding balances are the in-house folios as they are now, from the folio records themselves.
-    const owed = [await folioOf(s1.id), await folioOf(s3.id)].reduce(
+    const owed = [await folioOf(s1.id), await folioOf(s3.id), await folioOf(s4.id)].reduce(
       (n, f) => n + Number(f.summary.balance),
       0,
     );
@@ -500,8 +566,8 @@ describe('Day 1: reconciliation figures and snapshot integrity', () => {
     expect(s.reconciliation.outlet_revenue.status).toBe('not_integrated');
     // The guest due out today is listed as an expected departure (a warning, not a blocker).
     const due = s.exceptions.find((e) => e.code === 'departures_expected');
-    expect(due).toMatchObject({ severity: 'warning', count: 1 });
-    expect(due?.records[0]?.id).toBe(s3.id);
+    expect(due).toMatchObject({ severity: 'warning', count: 2 });
+    expect(due?.records.map((r) => r.id)).toContain(s3.id);
     expect(s.audit_state).toBe('ready');
   });
 

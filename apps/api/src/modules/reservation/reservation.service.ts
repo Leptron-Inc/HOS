@@ -17,6 +17,7 @@ import {
   type TenantDatabase,
   type TenantTx,
   type WriteResult,
+  postingGate,
 } from '../../kernel/public.js';
 import { TIME_ZONE, type ConfigurationService } from '../configuration/public/index.js';
 import type { GuestService } from '../crm/public/index.js';
@@ -736,9 +737,12 @@ export class ReservationService {
 
   async checkIn(propertyId: string, id: string, expectedVersion: number): Promise<ReservationView> {
     requirePermission('reservation:stay:manage', { propertyId });
-    const today = await this.today(propertyId);
+    const cachedToday = await this.today(propertyId);
     return reservationView(
       await this.tx(async (tx) => {
+        // The posting gate: the business date from the database (not the cache), and no check-in while
+        // the night audit has the day frozen (it opens the folio and its room charge).
+        const today = (await postingGate(tx, propertyId)) ?? cachedToday;
         const r = await this.load(tx, propertyId, id, true);
         if (r.version !== expectedVersion) throw new VersionConflictError(r.version);
         if (r.status !== 'confirmed') throw new StateConflictError(`reservation.${r.status}`);
@@ -765,9 +769,10 @@ export class ReservationService {
     expectedVersion: number,
   ): Promise<ReservationView> {
     requirePermission('reservation:stay:manage', { propertyId });
-    const today = await this.today(propertyId);
+    const cachedToday = await this.today(propertyId);
     return reservationView(
       await this.tx(async (tx) => {
+        const today = (await postingGate(tx, propertyId)) ?? cachedToday;
         const r = await this.load(tx, propertyId, id, true);
         if (r.version !== expectedVersion) throw new VersionConflictError(r.version);
         if (r.status !== 'in_house') throw new StateConflictError(`reservation.${r.status}`);

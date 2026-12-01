@@ -2,7 +2,11 @@ import { createHash } from 'node:crypto';
 import {
   appendAudit,
   currentContext,
+  freezeBusinessDay,
+  isBusinessDayFreezeValid,
   isUniqueViolation,
+  lockPostingExclusive,
+  releaseBusinessDay,
   NotFoundError,
   publishEvent,
   StateConflictError,
@@ -47,6 +51,10 @@ type RunRow = Selectable<FrontDeskTables['app.fd_night_audit_run']>;
 const CACHE_MS = 3000;
 /** A running audit that has not reported progress for this long is interrupted and may be taken over. */
 export const STALE_RUN_MS = 120_000;
+/** How long the day stays frozen without progress (database time); each step extends it. */
+const FREEZE_SECONDS = 60;
+/** How long the audit waits for in-flight postings to finish when it freezes or closes the day. */
+const QUIESCE_MS = 10_000;
 
 const addDays = (date: string, days: number): string =>
   new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
@@ -512,7 +520,15 @@ export class NightAuditService implements BusinessCalendar {
       steps.room_charges = { nights_posted: nights };
       await this.progress(run.id, steps);
 
-      // 3. Look again: what the steps above changed, and anything that appeared meanwhile, counts.
+      // 3. Freeze the day. From the moment this commits, every financial write (folio posting, payment
+      // capture, refund, check-in or check-out) either committed earlier and is in what we read next, or is
+      // refused until the date has advanced. Nothing can land on this date any more.
+      await this.freezeDay(propertyId, current, run.id, first.zone);
+      steps.freeze = { business_date: current };
+      await this.progress(run.id, steps, propertyId);
+
+      // 4. Look again, under the freeze: this is the consistent state the snapshot records. Anything that
+      // appeared since the first look (a capture whose folio posting is pending, say) blocks the close.
       const last = await this.inspect(propertyId);
       if (last.businessDate !== current)
         throw new StateConflictError('frontdesk.business_date_changed');
@@ -528,9 +544,10 @@ export class NightAuditService implements BusinessCalendar {
       });
       const checksum = checksumOf(figures);
       steps.snapshot = { checksum };
-      await this.progress(run.id, steps);
+      await this.progress(run.id, steps, propertyId);
 
-      // 4. The advance: snapshot, close, open, complete, audit and event, atomically.
+      // 5. The advance: re-verifies the freeze, then snapshot, close, open, complete, audit and event,
+      // atomically.
       const result = await this.advance(propertyId, {
         request,
         current,
@@ -546,7 +563,7 @@ export class NightAuditService implements BusinessCalendar {
       this.cache.delete(`${currentContext().tenant.organizationId}:${propertyId}`);
       if (result.replayed === true) return result;
 
-      // 5. The new night's room charges. The date has advanced, so a failure here does not undo the
+      // 6. The new night's room charges. The date has advanced, so a failure here does not undo the
       // audit: it is recorded, and the worker's posting job (or the next check-in or folio read) posts them.
       let nextNight: 'posted' | 'deferred' = 'posted';
       try {
@@ -561,12 +578,54 @@ export class NightAuditService implements BusinessCalendar {
         body: { ...(result.body as DayCloseResult), next_night_charges: nextNight },
       };
     } catch (error) {
-      await this.failRun(run.id, steps, error);
+      await this.failRun(propertyId, run.id, steps, error);
       throw error;
     }
   }
 
   // ---------------------------------------------------------------- internals: the run
+
+  /**
+   * Freezes the open business day for this run. A property's first close creates its first day here (it
+   * began at the start of its current calendar date). Takes the posting lock exclusively, so it waits for
+   * writes already in flight to commit; the freeze then keeps new ones out until the date advances, the
+   * run fails, or the freeze lapses (database time).
+   */
+  private async freezeDay(
+    propertyId: string,
+    current: string,
+    runId: string,
+    zone: string,
+  ): Promise<void> {
+    await this.tx(async (tx) => {
+      await lockPostingExclusive(tx, propertyId, QUIESCE_MS);
+      const orgId = tx.context.tenant.organizationId;
+      const open = await tx.db
+        .selectFrom('app.fd_business_day')
+        .select('business_date')
+        .where('organization_id', '=', orgId)
+        .where('property_id', '=', propertyId)
+        .where('status', '=', 'open')
+        .executeTakeFirst();
+      if (open === undefined)
+        await tx.db
+          .insertInto('app.fd_business_day')
+          .values({
+            organization_id: orgId,
+            property_id: propertyId,
+            business_date: current,
+            status: 'open',
+            opened_at: startOfDay(current, zone),
+            time_zone: zone,
+            tzdb_version: process.versions.tz ?? 'unknown',
+          })
+          .execute();
+      else if (open.business_date !== current)
+        throw new StateConflictError('frontdesk.business_date_changed');
+      const frozen = await freezeBusinessDay(tx, propertyId, runId, FREEZE_SECONDS);
+      if (frozen === null) throw new StateConflictError('frontdesk.night_audit_in_progress');
+    });
+  }
 
   /** Records the start of an execution. One at a time per property; a stalled one is superseded. */
   private async startRun(
@@ -592,6 +651,7 @@ export class NightAuditService implements BusinessCalendar {
         if (running !== undefined) {
           if (running.heartbeat_at.getTime() > now.getTime() - STALE_RUN_MS)
             throw new StateConflictError('frontdesk.night_audit_in_progress');
+          await releaseBusinessDay(tx, propertyId, running.id);
           await tx.db
             .updateTable('app.fd_night_audit_run')
             .set({
@@ -644,8 +704,17 @@ export class NightAuditService implements BusinessCalendar {
     }
   }
 
-  private progress(runId: string, steps: Record<string, unknown>): Promise<void> {
+  private progress(
+    runId: string,
+    steps: Record<string, unknown>,
+    /** Given once the day is frozen: the freeze is extended with every step. */
+    frozenProperty?: string,
+  ): Promise<void> {
     return this.tx(async (tx) => {
+      if (frozenProperty !== undefined) {
+        const held = await freezeBusinessDay(tx, frozenProperty, runId, FREEZE_SECONDS);
+        if (held === null) throw new StateConflictError('frontdesk.freeze_lost');
+      }
       await tx.db
         .updateTable('app.fd_night_audit_run')
         .set({ steps: JSON.stringify(steps), heartbeat_at: new Date() })
@@ -673,6 +742,7 @@ export class NightAuditService implements BusinessCalendar {
   }
 
   private async failRun(
+    propertyId: string,
     runId: string,
     steps: Record<string, unknown>,
     error: unknown,
@@ -682,6 +752,8 @@ export class NightAuditService implements BusinessCalendar {
       error instanceof Error ? `${error.name}: ${error.message}`.slice(0, 500) : 'unknown error';
     try {
       await this.tx(async (tx) => {
+        // A failed run lifts its freeze: the property posts again, on the same business date.
+        await releaseBusinessDay(tx, propertyId, runId);
         await tx.db
           .updateTable('app.fd_night_audit_run')
           .set({
@@ -742,7 +814,12 @@ export class NightAuditService implements BusinessCalendar {
       return await this.tx((tx) =>
         this.idempotency.run(tx, FRONTDESK_MANIFEST, p.request, async () => {
           const orgId = tx.context.tenant.organizationId;
-          let day = await tx.db
+          // The advance holds the posting lock exclusively until it commits, and proves the freeze is
+          // still this run's and still live: otherwise something may have been posted, so nothing closes.
+          await lockPostingExclusive(tx, propertyId, QUIESCE_MS);
+          if (!(await isBusinessDayFreezeValid(tx, propertyId, p.run.id, p.current)))
+            throw new StateConflictError('frontdesk.freeze_lost');
+          const day = await tx.db
             .selectFrom('app.fd_business_day')
             .selectAll()
             .where('organization_id', '=', orgId)
@@ -750,23 +827,8 @@ export class NightAuditService implements BusinessCalendar {
             .where('business_date', '=', p.current)
             .forUpdate()
             .executeTakeFirst();
-          if (day === undefined) {
-            // The property's first close: its current day began at the start of that calendar date.
-            day = await tx.db
-              .insertInto('app.fd_business_day')
-              .values({
-                organization_id: orgId,
-                property_id: propertyId,
-                business_date: p.current,
-                status: 'open',
-                opened_at: startOfDay(p.current, p.zone),
-                time_zone: p.zone,
-                tzdb_version: process.versions.tz ?? 'unknown',
-              })
-              .returningAll()
-              .executeTakeFirstOrThrow();
-          }
-          if (day.status !== 'open') throw new StateConflictError('frontdesk.business_day_closed');
+          if (day === undefined || day.status !== 'open')
+            throw new StateConflictError('frontdesk.business_day_closed');
           // The run must still be this attempt's (not superseded as stalled by another attempt).
           const completed = await tx.db
             .updateTable('app.fd_night_audit_run')
@@ -802,6 +864,8 @@ export class NightAuditService implements BusinessCalendar {
               status: 'closed',
               closed_at: p.closedAt,
               closed_by: p.actor,
+              freeze_run_id: null,
+              freeze_until: null,
               summary: JSON.stringify(p.figures),
               version: day.version + 1,
             })
@@ -940,7 +1004,7 @@ export class NightAuditService implements BusinessCalendar {
       businessDate,
       'live',
       await this.folios.dayTotals(propertyId, businessDate),
-      await this.payments.totalsBetween(propertyId, windowStart, new Date()),
+      await this.payments.totalsForDate(propertyId, businessDate, windowStart, new Date()),
       inHouse.flatMap((r) => (r.balance === null ? [] : [r.balance])),
     );
 
@@ -1002,9 +1066,9 @@ export class NightAuditService implements BusinessCalendar {
         count: 1,
         records: [],
         resolution:
-          'Wait for the postings to finish and check again. If it persists, investigate before closing, or close with an override and a reason.',
-        resolved_by: 'override',
-        overridable: true,
+          'Wait for the postings to finish and check again. If it persists, investigate: a day is never closed over a payment or refund the folios do not show.',
+        resolved_by: 'staff',
+        overridable: false,
       });
     add({
       code: 'departures_overdue',

@@ -3,6 +3,7 @@ import {
   currentContext,
   IdempotencyKeyReuseError,
   isUniqueViolation,
+  postingGate,
   lockResource,
   NotFoundError,
   publishEvent,
@@ -134,10 +135,12 @@ export class PaymentService {
     requirePermission('payment:offline:record', { propertyId });
     const folio = await this.openFolio(propertyId, folioId);
     this.representable(input.amount, folio.currency);
-    const businessDate = await this.folios.propertyDate(propertyId, new Date());
+    const calendarDate = await this.folios.propertyDate(propertyId, new Date());
     const payable = await this.folios.payableCharges(propertyId, folio.id);
     return this.tx((tx) =>
       this.idempotency.run(tx, PAYMENT_MANIFEST, request, async () => {
+        // The posting gate: the authoritative business date from the database, never refused-by-cache.
+        const businessDate = (await postingGate(tx, propertyId)) ?? calendarDate;
         await this.assertWithinOutstanding(tx, propertyId, folio.id, payable, input.amount);
         const row = await tx.db
           .insertInto('app.pay_payment')
@@ -153,6 +156,7 @@ export class PaymentService {
             status: 'captured',
             reference: input.reference,
             captured_at: new Date(),
+            business_date: businessDate,
             created_by: tx.context.actor.id,
             updated_by: tx.context.actor.id,
           })
@@ -293,11 +297,15 @@ export class PaymentService {
     // (otherwise anyone able to call this route could fail someone else's pending payment).
     if (!verified.ok && verified.code === 'signature_invalid')
       throw new StateConflictError('payment.proof_invalid');
-    const businessDate = await this.folios.propertyDate(propertyId, new Date());
+    const calendarDate = await this.folios.propertyDate(propertyId, new Date());
     return paymentView(
       await this.tx(async (tx) => {
         const row = await this.load(tx, propertyId, paymentId, true);
         if (row.status !== 'pending') return row;
+        // Only a capture is a financial posting: it passes the gate (date from the database, no freeze).
+        const businessDate = verified.ok
+          ? ((await postingGate(tx, propertyId)) ?? calendarDate)
+          : calendarDate;
         try {
           const updated = await tx.db
             .updateTable('app.pay_payment')
@@ -307,6 +315,7 @@ export class PaymentService {
                     status: 'captured',
                     provider_payment_ref: verified.paymentRef,
                     captured_at: new Date(),
+                    business_date: businessDate,
                     version: row.version + 1,
                     updated_at: new Date(),
                     updated_by: tx.context.actor.id,
@@ -353,9 +362,10 @@ export class PaymentService {
     request: IdempotentRequest,
   ): Promise<WriteResult> {
     requirePermission('payment:refund', { propertyId });
-    const businessDate = await this.folios.propertyDate(propertyId, new Date());
+    const calendarDate = await this.folios.propertyDate(propertyId, new Date());
     const result = await this.tx((tx) =>
       this.idempotency.run(tx, PAYMENT_MANIFEST, request, async () => {
+        const businessDate = (await postingGate(tx, propertyId)) ?? calendarDate;
         const payment = await this.load(tx, propertyId, paymentId, true);
         if (payment.status !== 'captured')
           throw new StateConflictError(`payment.${payment.status}`);
@@ -373,6 +383,7 @@ export class PaymentService {
             amount: input.amount,
             currency: payment.currency,
             status: offline ? 'succeeded' : 'pending',
+            business_date: offline ? businessDate : null,
             reason: input.reason,
             created_by: tx.context.actor.id,
             updated_by: tx.context.actor.id,
@@ -428,13 +439,19 @@ export class PaymentService {
       else throw error; // transient: the refund stays pending, retried later
     }
     if (outcome.status === 'pending') return refundView(refund);
-    const businessDate = await this.folios.propertyDate(propertyId, new Date());
+    const calendarDate = await this.folios.propertyDate(propertyId, new Date());
     return refundView(
       await this.tx(async (tx) => {
+        // A refund that succeeded is a financial posting: it passes the gate.
+        const businessDate =
+          outcome.status === 'succeeded'
+            ? ((await postingGate(tx, propertyId)) ?? calendarDate)
+            : calendarDate;
         const updated = await tx.db
           .updateTable('app.pay_refund')
           .set({
             status: outcome.status,
+            business_date: outcome.status === 'succeeded' ? businessDate : null,
             provider_refund_ref: outcome.refundRef,
             failure_code: outcome.status === 'failed' ? (outcome.code ?? 'provider_failed') : null,
             version: refund.version + 1,
@@ -468,12 +485,13 @@ export class PaymentService {
   }
 
   /**
-   * Payments captured and refunds that succeeded between two instants, per currency (the day close's
+   * Payments captured and refunds that succeeded on a business date, per currency (the day close's
    * figures, exact because they come from M5's own records, not from the folio's asynchronous postings).
    * No staff permission: O1 authorizes.
    */
-  async totalsBetween(
+  async totalsForDate(
     propertyId: string,
+    date: string,
     from: Date,
     to: Date,
   ): Promise<{ currency: string; captured: string; refunded: string }[]> {
@@ -485,8 +503,17 @@ export class PaymentService {
         .where('organization_id', '=', orgId)
         .where('property_id', '=', propertyId)
         .where('status', '=', 'captured')
-        .where('captured_at', '>=', from)
-        .where('captured_at', '<', to)
+        .where((eb) =>
+          eb.or([
+            eb('business_date', '=', date),
+            // Rows from before M5 recorded the business date fall back to the day's instants.
+            eb.and([
+              eb('business_date', 'is', null),
+              eb('captured_at', '>=', from),
+              eb('captured_at', '<', to),
+            ]),
+          ]),
+        )
         .limit(20000)
         .execute();
       const refunded = await tx.db
@@ -495,8 +522,16 @@ export class PaymentService {
         .where('organization_id', '=', orgId)
         .where('property_id', '=', propertyId)
         .where('status', '=', 'succeeded')
-        .where('updated_at', '>=', from)
-        .where('updated_at', '<', to)
+        .where((eb) =>
+          eb.or([
+            eb('business_date', '=', date),
+            eb.and([
+              eb('business_date', 'is', null),
+              eb('updated_at', '>=', from),
+              eb('updated_at', '<', to),
+            ]),
+          ]),
+        )
         .limit(20000)
         .execute();
       const sums = new Map<string, { captured: bigint; refunded: bigint }>();

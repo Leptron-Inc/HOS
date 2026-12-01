@@ -346,9 +346,11 @@ try {
           'guest listed',
         );
         await clickButton('Mei Tanaka');
+        // The history is a read copy filled by an event consumer: until it has run, the profile says
+        // "No stays recorded yet" and has no table, so look again instead of waiting on this page.
         await waitFor(
-          `!!document.querySelector('table[aria-label="Stay history"]')`,
-          'stay history',
+          `!!document.querySelector('table[aria-label="Stay history"]') || document.body.innerText.includes('No stays recorded yet')`,
+          'stay history section',
         );
         if (
           await evaluate(

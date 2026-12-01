@@ -13,6 +13,7 @@ import {
   type TenantDatabase,
   type TenantTx,
   type WriteResult,
+  postingGate,
 } from '../../kernel/public.js';
 import { requirePermission } from '../iam/public/authorizer.js';
 import type { ReservationService } from '../reservation/public/index.js';
@@ -127,43 +128,84 @@ export class FolioService {
       facts.checked_out_at === null || facts.checked_out_at === undefined
         ? null
         : await this.reservations.propertyDateOf(propertyId, facts.checked_out_at);
-    const due = Object.keys(facts.nightly_rates)
-      .filter((night) => night >= facts.arrival && night < facts.departure)
-      .filter((night) =>
-        facts.status === 'in_house'
-          ? night <= today
-          : night === facts.arrival || (checkoutDate !== null && night < checkoutDate),
-      )
-      .sort();
-    return this.tx(async (tx) => {
-      const folio = await this.openIn(tx, propertyId, facts);
-      if (folio.status !== 'open') return folio;
-      for (const night of due) {
-        const amount = facts.nightly_rates[night] ?? '0';
-        if (toScaled(amount) === 0n) continue;
-        const inserted = await tx.db
-          .insertInto('app.fol_posting')
-          .values({
-            id: uuidv7(),
-            organization_id: tx.context.tenant.organizationId,
-            property_id: propertyId,
-            folio_id: folio.id,
-            kind: 'room_charge',
-            description: `Room charge ${night}`,
-            amount,
-            currency: folio.currency,
-            business_date: night,
-            source: 'automatic',
-            source_ref: `room:${night}`,
-            created_by: tx.context.actor.id,
-          })
-          .onConflict((oc) => oc.columns(['organization_id', 'folio_id', 'source_ref']).doNothing())
-          .returningAll()
-          .executeTakeFirst();
-        if (inserted !== undefined) await this.recordPosting(tx, folio, inserted, PostingCreated);
-      }
-      return folio;
-    });
+    const dueBy = (businessToday: string) =>
+      Object.keys(facts.nightly_rates)
+        .filter((night) => night >= facts.arrival && night < facts.departure)
+        .filter((night) =>
+          facts.status === 'in_house'
+            ? night <= businessToday
+            : night === facts.arrival || (checkoutDate !== null && night < checkoutDate),
+        )
+        .sort();
+    try {
+      return await this.tx(async (tx) => {
+        // The posting gate: the authoritative business date from the database, and no posting while the
+        // night audit has the day frozen.
+        const open = await postingGate(tx, propertyId);
+        const due = dueBy(open ?? today);
+        const folio = await this.openIn(tx, propertyId, facts);
+        if (folio.status !== 'open') return folio;
+        for (const night of due) {
+          const amount = facts.nightly_rates[night] ?? '0';
+          if (toScaled(amount) === 0n) continue;
+          const inserted = await tx.db
+            .insertInto('app.fol_posting')
+            .values({
+              id: uuidv7(),
+              organization_id: tx.context.tenant.organizationId,
+              property_id: propertyId,
+              folio_id: folio.id,
+              kind: 'room_charge',
+              description: `Room charge ${night}`,
+              amount,
+              currency: folio.currency,
+              business_date: night,
+              source: 'automatic',
+              source_ref: `room:${night}`,
+              created_by: tx.context.actor.id,
+            })
+            .onConflict((oc) =>
+              oc.columns(['organization_id', 'folio_id', 'source_ref']).doNothing(),
+            )
+            .returningAll()
+            .executeTakeFirst();
+          if (inserted !== undefined) {
+            await this.recordPosting(tx, folio, inserted, PostingCreated);
+            // A room night that belongs to an already closed business date is never posted silently.
+            if (open !== null && night < open)
+              await appendAudit(tx, FOLIO_MANIFEST, {
+                table: 'late_room_charge',
+                action: 'folio.room_charge.late',
+                entityType: 'folio',
+                entityId: folio.id,
+                entityVersion: null,
+                propertyId,
+                changes: {
+                  posting_id: { after: inserted.id },
+                  night: { after: night },
+                  posted_on_business_date: { after: open },
+                },
+              });
+          }
+        }
+        return folio;
+      });
+    } catch (error) {
+      // Reads (a folio view, a balance) post due nights as they go; while the day is frozen they simply
+      // show the folio as it is. The worker's posting job tries again.
+      if (error instanceof StateConflictError && error.code === 'frontdesk.business_day_closing')
+        return this.tx(async (tx) => {
+          const row = await tx.db
+            .selectFrom('app.fol_folio')
+            .selectAll()
+            .where('organization_id', '=', tx.context.tenant.organizationId)
+            .where('property_id', '=', propertyId)
+            .where('reservation_id', '=', facts.id)
+            .executeTakeFirst();
+          return row ?? null;
+        });
+      throw error;
+    }
   }
 
   /** Manual charge (folio:posting:manual) or allowance (folio:posting:adjust). Amount is positive. */
@@ -190,23 +232,28 @@ export class FolioService {
       throw new ValidationError([{ path: 'amount', message: 'must be positive' }]);
     if (input.kind === 'allowance' && input.reason === null)
       throw new ValidationError([{ path: 'reason', message: 'required for an allowance' }]);
-    let businessDate = await this.reservations.propertyToday(propertyId);
-    let backdated: { entered_on: string } | null = null;
-    if (input.business_date !== undefined && input.business_date !== null) {
-      const where = await this.reservations.classifyPostingDate(propertyId, input.business_date);
-      if (where.position === 'future') throw new StateConflictError('folio.posting_date_in_future');
-      if (where.position === 'closed') {
-        requirePermission('folio:posting:backdate', { propertyId });
-        if (input.reason === null || input.reason.trim().length < 3)
-          throw new ValidationError([
-            { path: 'reason', message: 'required for a posting to a closed business date' },
-          ]);
-        backdated = { entered_on: where.businessDate };
-      }
-      businessDate = input.business_date;
-    }
+    const calendarToday = await this.reservations.propertyToday(propertyId);
     return this.tx((tx) =>
       this.idempotency.run(tx, FOLIO_MANIFEST, request, async () => {
+        // The posting gate: the authoritative business date from the database (never a cache), and no
+        // posting while the night audit has the day frozen. Where the requested date stands is decided
+        // against that date, in this transaction.
+        const open = (await postingGate(tx, propertyId)) ?? calendarToday;
+        let businessDate = open;
+        let backdated: { entered_on: string } | null = null;
+        if (input.business_date !== undefined && input.business_date !== null) {
+          if (input.business_date > open)
+            throw new StateConflictError('folio.posting_date_in_future');
+          if (input.business_date < open) {
+            requirePermission('folio:posting:backdate', { propertyId });
+            if (input.reason === null || input.reason.trim().length < 3)
+              throw new ValidationError([
+                { path: 'reason', message: 'required for a posting to a closed business date' },
+              ]);
+            backdated = { entered_on: open };
+          }
+          businessDate = input.business_date;
+        }
         const folio = await this.lockOpen(tx, propertyId, folioId);
         const posting = await this.insert(tx, folio, {
           kind: input.kind,
@@ -252,9 +299,10 @@ export class FolioService {
     request: IdempotentRequest,
   ): Promise<WriteResult> {
     requirePermission('folio:posting:adjust', { propertyId });
-    const businessDate = await this.reservations.propertyToday(propertyId);
+    const calendarToday = await this.reservations.propertyToday(propertyId);
     return this.tx((tx) =>
       this.idempotency.run(tx, FOLIO_MANIFEST, request, async () => {
+        const businessDate = (await postingGate(tx, propertyId)) ?? calendarToday;
         const folio = await this.lockOpen(tx, propertyId, folioId);
         const original = await this.posting(tx, folio, postingId);
         if (original.kind === 'reversal' || original.kind === 'transfer_out')
@@ -288,9 +336,10 @@ export class FolioService {
   ): Promise<WriteResult> {
     requirePermission('folio:transfer', { propertyId });
     if (input.to_folio_id === folioId) throw new StateConflictError('folio.transfer_same_folio');
-    const businessDate = await this.reservations.propertyToday(propertyId);
+    const calendarToday = await this.reservations.propertyToday(propertyId);
     return this.tx((tx) =>
       this.idempotency.run(tx, FOLIO_MANIFEST, request, async () => {
+        const businessDate = (await postingGate(tx, propertyId)) ?? calendarToday;
         // Lock both folios in id order (no deadlock between opposite transfers).
         const [first, second] = [folioId, input.to_folio_id].sort();
         const a = await this.lockOpen(tx, propertyId, first ?? folioId);
@@ -519,8 +568,13 @@ export class FolioService {
       .where('id', '=', p.folio_id)
       .executeTakeFirst();
     if (folio === undefined) return;
-    // M5 stamps the property date on the event (a module cannot open a second transaction here).
+    // M5 stamps the property date on the event (a module cannot open a second transaction here). The
+    // posting passes the gate: it waits out a day close (the delivery is retried) and can never land on
+    // a business date that has been closed, whatever the event says.
+    const open = await postingGate(tx, folio.property_id);
     const businessDate = p.business_date ?? p.occurred_at.slice(0, 10);
+    if (open !== null && businessDate < open)
+      throw new StateConflictError('folio.posting_date_closed');
     const inserted = await tx.db
       .insertInto('app.fol_posting')
       .values({

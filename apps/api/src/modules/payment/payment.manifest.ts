@@ -35,6 +35,7 @@ export const PAYMENT_MANIFEST: ModuleManifest = {
         reference: 'internal',
         failure_code: 'internal',
         captured_at: 'internal',
+        business_date: 'internal',
         request_fingerprint: 'internal',
         ...versioned,
       },
@@ -55,6 +56,7 @@ export const PAYMENT_MANIFEST: ModuleManifest = {
         provider_refund_ref: 'internal',
         reason: 'internal',
         failure_code: 'internal',
+        business_date: 'internal',
         ...versioned,
       },
     },
@@ -108,6 +110,7 @@ export interface PaymentTables {
     reference: string | null;
     failure_code: string | null;
     captured_at: Date | null;
+    business_date: string | null;
     request_fingerprint: Buffer | null;
   };
   'app.pay_refund': Versioned & {
@@ -121,5 +124,6 @@ export interface PaymentTables {
     provider_refund_ref: string | null;
     reason: string;
     failure_code: string | null;
+    business_date: string | null;
   };
 }

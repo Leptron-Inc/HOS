@@ -306,4 +306,10 @@ describe('Night audit panel', () => {
     expect(await screen.findByText(/could not be posted just now/)).toBeDefined();
     expect(screen.getByText(/Daily snapshot recorded/)).toBeDefined();
   });
+  it('explains a close that lost its freeze: nothing was closed and the date did not change', async () => {
+    setup({}, { closeStatus: 409, closeCode: 'frontdesk.freeze_lost' });
+    fireEvent.click(await screen.findByLabelText(/I have reviewed the checklist/));
+    fireEvent.click(screen.getByRole('button', { name: 'Close business day 2027-05-01' }));
+    expect(await screen.findByText(/lost its hold on the day/)).toBeDefined();
+  });
 });

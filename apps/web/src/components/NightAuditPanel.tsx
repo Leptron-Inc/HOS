@@ -161,6 +161,12 @@ const MESSAGES: Readonly<Record<string, string>> = {
     'A guest is in house with no room assigned. Assign a room, or close with a reason.',
   'frontdesk.night_audit_in_progress':
     'Another night audit is running for this property. Try again when it finishes.',
+  'frontdesk.freeze_lost':
+    'The audit lost its hold on the day before it could close it (postings were allowed again), so nothing was closed. The business date has not changed. Try again.',
+  'frontdesk.posting_not_quiet':
+    'Postings were still in progress and did not finish in time, so the day was not closed. The business date has not changed. Try again in a moment.',
+  'frontdesk.business_day_closing':
+    'The business day is being closed: postings are paused for a moment. Try again shortly.',
   'frontdesk.night_audit_superseded':
     'This audit run was replaced by a newer attempt. The screen was reloaded.',
   'frontdesk.audit_step_failed':

@@ -75,6 +75,8 @@ export const FRONTDESK_MANIFEST: ModuleManifest = {
         tzdb_version: 'internal',
         summary: 'internal',
         version: 'internal',
+        freeze_run_id: 'internal',
+        freeze_until: 'internal',
       },
     },
     {
@@ -155,6 +157,8 @@ export interface FrontDeskTables {
     tzdb_version: string;
     summary: unknown;
     version: Generated<number>;
+    freeze_run_id: string | null;
+    freeze_until: Date | null;
   };
   'app.fd_night_audit_run': {
     id: string;

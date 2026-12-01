@@ -5,6 +5,12 @@ export const FOLIO_MANIFEST: ModuleManifest = {
   module: 'fol',
   prefix: 'fol_',
   auditRecords: {
+    // A room night posted after its business date had closed (never silent).
+    late_room_charge: {
+      posting_id: 'internal',
+      night: 'internal',
+      posted_on_business_date: 'internal',
+    },
     // A charge or allowance posted to an earlier, closed business date (night audit, TQ-04).
     backdated_posting: {
       posting_id: 'internal',
