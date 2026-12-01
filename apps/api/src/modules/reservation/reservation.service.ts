@@ -37,6 +37,7 @@ import {
   ReservationModified,
   ReservationNoShow,
   ReservationRoomAssigned,
+  type BusinessCalendar,
   type CreateReservationInput,
   type ReservationView,
 } from './public/contracts.js';
@@ -130,6 +131,9 @@ export interface ReservationMismatch {
  *    request fingerprint refuses the same key for a different request.
  */
 export class ReservationService {
+  /** The business calendar (O1's day close), set at wiring time; null until then. */
+  private calendar: BusinessCalendar | null = null;
+
   constructor(
     private readonly db: TenantDatabase,
     private readonly inventory: InventoryService,
@@ -615,14 +619,24 @@ export class ReservationService {
     return reservationView(await this.cleanup(propertyId, updated.id));
   }
 
-  async noShow(propertyId: string, id: string, expectedVersion: number): Promise<ReservationView> {
+  /**
+   * Marks a confirmed reservation a no-show. Normally only once its arrival date has passed; the day
+   * close passes the business date it is closing (`closingDate`), when an arrival of that date is one too.
+   */
+  async noShow(
+    propertyId: string,
+    id: string,
+    expectedVersion: number,
+    closingDate?: string,
+  ): Promise<ReservationView> {
     requirePermission('reservation:stay:manage', { propertyId });
-    const today = await this.today(propertyId);
+    const today = closingDate === undefined ? await this.today(propertyId) : closingDate;
     const updated = await this.tx(async (tx) => {
       const r = await this.load(tx, propertyId, id, true);
       if (r.version !== expectedVersion) throw new VersionConflictError(r.version);
       if (r.status !== 'confirmed') throw new StateConflictError(`reservation.${r.status}`);
-      if (r.arrival >= today) throw new StateConflictError('reservation.arrival_not_passed');
+      if (closingDate === undefined ? r.arrival >= today : r.arrival > today)
+        throw new StateConflictError('reservation.arrival_not_passed');
       await this.freeRoom(tx, r, null);
       const row = await this.change(
         tx,
@@ -869,9 +883,81 @@ export class ReservationService {
     return this.today(propertyId);
   }
 
-  /** The property's calendar date at an instant (P8 time zone), for postings and stay facts. */
+  /** The property's business date at an instant, for postings and stay facts. */
   propertyDateOf(propertyId: string, instant: Date): Promise<string> {
     return this.today(propertyId, instant);
+  }
+
+  /** The calendar date today in the property's time zone, whatever the business date is (for the day close). */
+  propertyCalendarToday(propertyId: string): Promise<string> {
+    return this.calendarDate(propertyId, new Date());
+  }
+
+  async propertyTimeZone(propertyId: string): Promise<string> {
+    const zone = (await this.configuration.resolve(propertyId)).settings[TIME_ZONE.key]?.value;
+    return typeof zone === 'string' ? zone : 'UTC';
+  }
+
+  /**
+   * Where a posting date stands against the property's business date (the central posting-date rule used
+   * by F1): `current` is the open business date, `closed` any earlier date (that day was closed by the
+   * night audit, or has passed on the calendar of a property that has not closed a day yet), `future`
+   * any later date.
+   */
+  async classifyPostingDate(
+    propertyId: string,
+    date: string,
+  ): Promise<{ businessDate: string; position: 'current' | 'closed' | 'future' }> {
+    const businessDate = await this.today(propertyId);
+    return {
+      businessDate,
+      position: date === businessDate ? 'current' : date < businessDate ? 'closed' : 'future',
+    };
+  }
+
+  /** Gives B2 the property's business calendar (wiring only; see BusinessCalendar). */
+  useCalendar(calendar: BusinessCalendar): void {
+    this.calendar = calendar;
+  }
+
+  /**
+   * Maps instants to business dates in memory: the business days overlapping a window, with the
+   * calendar date as the answer for an instant no business day covers.
+   */
+  async dateResolver(propertyId: string, from: Date, to: Date): Promise<(instant: Date) => string> {
+    const zone = await this.propertyTimeZone(propertyId);
+    const calendarDay = (instant: Date) =>
+      new Intl.DateTimeFormat('en-CA', {
+        timeZone: zone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(instant);
+    const days = this.calendar === null ? [] : await this.calendar.days(propertyId, from, to);
+    return (instant) => {
+      const t = instant.getTime();
+      const hit = days.find((d) => d.from.getTime() <= t && (d.to === null || t < d.to.getTime()));
+      return hit?.date ?? calendarDay(instant);
+    };
+  }
+
+  /** Confirmed reservations still waiting to arrive on or before a date (the day close's blockers). */
+  async pendingArrivals(propertyId: string, upTo: string): Promise<ReservationView[]> {
+    return this.tx(async (tx) =>
+      (
+        await tx.db
+          .selectFrom('app.res_reservation')
+          .selectAll()
+          .where('organization_id', '=', tx.context.tenant.organizationId)
+          .where('property_id', '=', propertyId)
+          .where('status', '=', 'confirmed')
+          .where('arrival', '<=', upTo)
+          .orderBy('arrival')
+          .orderBy('confirmation_code')
+          .limit(1000)
+          .execute()
+      ).map(reservationView),
+    );
   }
 
   // ---------------------------------------------------------------- jobs and consumers
@@ -1099,11 +1185,25 @@ export class ReservationService {
       .executeTakeFirst();
   }
 
-  /** The property's calendar date (P8 time zone; UTC when none is configured). */
-  private async today(propertyId: string, instant: Date = new Date()): Promise<string> {
-    const zone = (await this.configuration.resolve(propertyId)).settings[TIME_ZONE.key]?.value;
+  /**
+   * The property's business date (TQ-04): the open business day once the property has one, otherwise
+   * its calendar date. With an instant, the business date that was open at that instant. Never call
+   * this inside a tenant transaction (it may read the business-day record).
+   */
+  private async today(propertyId: string, instant?: Date): Promise<string> {
+    const found =
+      this.calendar === null
+        ? null
+        : instant === undefined
+          ? await this.calendar.currentDate(propertyId)
+          : await this.calendar.dateAt(propertyId, instant);
+    return found ?? (await this.calendarDate(propertyId, instant ?? new Date()));
+  }
+
+  /** The calendar date at an instant in the property's time zone (P8; UTC when none is configured). */
+  private async calendarDate(propertyId: string, instant: Date): Promise<string> {
     return new Intl.DateTimeFormat('en-CA', {
-      timeZone: typeof zone === 'string' ? zone : 'UTC',
+      timeZone: await this.propertyTimeZone(propertyId),
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',

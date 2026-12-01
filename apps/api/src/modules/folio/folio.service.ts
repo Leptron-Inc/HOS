@@ -175,6 +175,11 @@ export class FolioService {
       description: string;
       amount: string;
       reason: string | null;
+      /**
+       * The business date to post to. Absent: the open business date. An earlier (closed) date needs
+       * `folio:posting:backdate` and a reason; a later date is refused (the central posting-date rule).
+       */
+      business_date?: string | null | undefined;
     },
     request: IdempotentRequest,
   ): Promise<WriteResult> {
@@ -185,7 +190,21 @@ export class FolioService {
       throw new ValidationError([{ path: 'amount', message: 'must be positive' }]);
     if (input.kind === 'allowance' && input.reason === null)
       throw new ValidationError([{ path: 'reason', message: 'required for an allowance' }]);
-    const businessDate = await this.reservations.propertyToday(propertyId);
+    let businessDate = await this.reservations.propertyToday(propertyId);
+    let backdated: { entered_on: string } | null = null;
+    if (input.business_date !== undefined && input.business_date !== null) {
+      const where = await this.reservations.classifyPostingDate(propertyId, input.business_date);
+      if (where.position === 'future') throw new StateConflictError('folio.posting_date_in_future');
+      if (where.position === 'closed') {
+        requirePermission('folio:posting:backdate', { propertyId });
+        if (input.reason === null || input.reason.trim().length < 3)
+          throw new ValidationError([
+            { path: 'reason', message: 'required for a posting to a closed business date' },
+          ]);
+        backdated = { entered_on: where.businessDate };
+      }
+      businessDate = input.business_date;
+    }
     return this.tx((tx) =>
       this.idempotency.run(tx, FOLIO_MANIFEST, request, async () => {
         const folio = await this.lockOpen(tx, propertyId, folioId);
@@ -199,6 +218,26 @@ export class FolioService {
           businessDate,
         });
         await this.recordPosting(tx, folio, posting, PostingCreated);
+        // An authorized posting to a closed date: who (the audit actor), why, the date it was posted to
+        // and the business date it was entered on stay on the trail; no original record is touched.
+        if (backdated !== null)
+          await appendAudit(tx, FOLIO_MANIFEST, {
+            table: 'backdated_posting',
+            action: 'folio.posting.backdated',
+            entityType: 'folio',
+            entityId: folio.id,
+            entityVersion: null,
+            propertyId,
+            changes: {
+              posting_id: { after: posting.id },
+              kind: { after: posting.kind },
+              amount: { after: posting.amount },
+              currency: { after: posting.currency },
+              posted_to_business_date: { after: posting.business_date },
+              entered_on_business_date: { after: backdated.entered_on },
+              reason: { after: input.reason },
+            },
+          });
         return { status: 201, headers: {}, body: postingView(posting, false) };
       }),
     );
@@ -360,6 +399,70 @@ export class FolioService {
         .executeTakeFirstOrThrow();
       return fromScaled(toScaled(String(row.total)));
     });
+  }
+
+  /**
+   * Postings of one business date, summed by kind, per currency (the day close's figures). No staff
+   * permission: O1 authorizes.
+   */
+  dayTotals(
+    propertyId: string,
+    date: string,
+  ): Promise<{ currency: string; kind: string; amount: string }[]> {
+    return this.tx(async (tx) =>
+      (
+        await tx.db
+          .selectFrom('app.fol_posting')
+          .select(['currency', 'kind'])
+          .select((eb) => eb.fn.sum<string>('amount').as('total'))
+          .where('organization_id', '=', tx.context.tenant.organizationId)
+          .where('property_id', '=', propertyId)
+          .where('business_date', '=', date)
+          .groupBy(['currency', 'kind'])
+          .limit(200)
+          .execute()
+      ).map((r) => ({
+        currency: r.currency,
+        kind: r.kind,
+        amount: fromScaled(toScaled(String(r.total))),
+      })),
+    );
+  }
+
+  /**
+   * Room nights of an in-house reservation that are due by a business date but have no posting yet
+   * (read-only: the day close lists them, then posts them). No staff permission: O1 authorizes.
+   */
+  async unpostedRoomNights(
+    propertyId: string,
+    reservationId: string,
+    throughDate: string,
+  ): Promise<string[]> {
+    const facts = await this.reservations.stayFacts(propertyId, reservationId);
+    if (facts === null || facts.status !== 'in_house') return [];
+    const due = Object.keys(facts.nightly_rates)
+      .filter((night) => night >= facts.arrival && night < facts.departure && night <= throughDate)
+      .filter((night) => toScaled(facts.nightly_rates[night] ?? '0') !== 0n);
+    if (due.length === 0) return [];
+    const posted = await this.tx(async (tx) =>
+      (
+        await tx.db
+          .selectFrom('app.fol_posting')
+          .innerJoin('app.fol_folio', (j) =>
+            j
+              .onRef('app.fol_folio.id', '=', 'app.fol_posting.folio_id')
+              .onRef('app.fol_folio.organization_id', '=', 'app.fol_posting.organization_id'),
+          )
+          .select('app.fol_posting.source_ref')
+          .where('app.fol_posting.organization_id', '=', tx.context.tenant.organizationId)
+          .where('app.fol_folio.reservation_id', '=', reservationId)
+          .where('app.fol_posting.kind', '=', 'room_charge')
+          .limit(1000)
+          .execute()
+      ).map((r) => r.source_ref),
+    );
+    const have = new Set(posted);
+    return due.filter((night) => !have.has(`room:${night}`)).sort();
   }
 
   /** The property's calendar date at an instant, for M5 to stamp its events (computed outside any transaction). */

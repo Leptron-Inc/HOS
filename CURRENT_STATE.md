@@ -1,6 +1,6 @@
 # HOS Current State
 
-**Last updated:** 2026-11-29 (Phase 1 engineering scope complete and verified locally; contracts and plans drafted for approval; external gates open; working tree uncommitted, awaiting review)
+**Last updated:** 2026-12-02 (night audit engine added; see Checkpoint 10). Earlier: 2026-11-29 (Phase 1 engineering scope complete and verified locally; contracts and plans drafted for approval; external gates open; working tree uncommitted, awaiting review)
 **Update this file** at the end of every task that changes decisions, the repository state or the milestone status.
 
 ## Repository state
@@ -210,6 +210,13 @@ The Control Plane → cell workflow also ran end to end against the running API,
 
 **Checkpoint 9 (2026-12-01): property setup (B1) is usable from the hotel app.** The Setup screen manages room types, rooms (bulk add, floor, remove and restore), rate plans, nightly rates and stay restrictions (with weekday filters) and shows a 28-night rate calendar; the booking screens pick up new room types and plans at once. Backend additions: optional `weekdays` on rates and restrictions, and `409 inventory.room_in_use` when a room with a current or future stay is removed or retyped.
 - **Verified (Windows, Node 25.8.0):** API integration 239/239 (24 files), unit 103, web 32 (10 new), browser journey 22/22 (2 new: a room type, rooms, a plan and a rate are created through the screen and then booked), live API setup checks 15/15 (duplicates, invalid input, stale version, deactivation, restrictions at booking, a role without write permission, another organization). Not done: a per-night sellable-totals screen; Linux and Node 26.
+
+**Checkpoint 10 (2026-12-02): Night Audit engine and property business date (O1, TQ-04 option B) implemented and verified locally** (record: [docs/drafts/SPEC_O1_NIGHT_AUDIT.md](docs/drafts/SPEC_O1_NIGHT_AUDIT.md); migrations `20261201000100`, `20261202000100`).
+- **What it is:** business date per property with stored time zone, independent of the calendar and never advanced by the clock; pre-audit findings (severity, records, resolution); durable audit runs (one at a time, failed runs with error, retry without duplicates, recovery of a stalled run); one-transaction close writing an insert-only checksummed snapshot; reconciliation of folio postings against M5; overrides (`frontdesk:night_audit:override`, reason); closed-date posting rules in F1 (`folio:posting:backdate`); new Night audit screen and endpoints (`night-audit`, `/days`, `/runs`, `/days/{date}/snapshot`, `/close`).
+- **Verified (Windows, Node 25.8.0 not the required 26.13.1; PostgreSQL 18 in Docker):** API lint and typecheck clean; API unit 110; API integration 272/272 (26 files; 21 new engine tests, 12 existing night-audit tests kept, one of them extended); web 43/43; real-browser journey 25/25 against the running local stack (3 new night-audit checks). Not re-run: Linux, Node 26, CI on GitHub.
+- **Defects found and fixed during this work:** the FK from snapshot to run lacked an index (caught by the catalog test); the pre-audit check could not see missing room nights because reading a folio balance posts them (check now reads first).
+- **Behaviour change to know:** a close is refused while M5 captures have no folio posting yet (`payment_postings_mismatch`); an authorized override closes anyway and the difference is recorded in the snapshot.
+- **Not implemented / limits:** see SPEC_O1_NIGHT_AUDIT.md §6 (no no-show fee, no POS or tax figures, figure-to-commit window detected not prevented, 3 s cache across API instances). TQ-04 is not recorded as a D-number in the decision log (needs authorization).
 
 ## Current deliverable
 **Milestone 1 step 1: engineering monorepo** (implemented 2026-11-27, not committed). The founder's step 1 instruction specified the stack: Node.js 26.13.1, pnpm 12.23.0, Turborepo 2.11.13, TypeScript 6.0.3, NestJS 12.6.2, React 19.3.1, Vite 8.3.8, Kysely 0.29.9, Vitest 5.1.1, dependency-cruiser 18.9.0, at the versions from the tooling validation report. Two dependencies were added because the task needed them: `@nestjs/platform-express` 12.6.2 (HTTP for the health endpoint) and Prettier 3.10.1 (formatting). Whether that instruction also approves the provisional §11 tools for the rest of the project is **not yet recorded** (see Next tasks).

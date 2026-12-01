@@ -24,7 +24,11 @@ export const PRIVILEGED_PERMISSIONS: ReadonlySet<string> = new Set([
   'crm:guest:merge',
   'folio:posting:adjust',
   'folio:transfer',
+  // A posting to a closed business date changes the books of a finished day.
+  'folio:posting:backdate',
   'payment:refund',
+  // The business-day close (TQ-04) cannot be undone.
+  'frontdesk:night_audit:run',
 ]);
 
 export function isPrivilegedPermission(permission: string): boolean {

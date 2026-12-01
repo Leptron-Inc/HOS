@@ -467,6 +467,89 @@ export class PaymentService {
     );
   }
 
+  /**
+   * Payments captured and refunds that succeeded between two instants, per currency (the day close's
+   * figures, exact because they come from M5's own records, not from the folio's asynchronous postings).
+   * No staff permission: O1 authorizes.
+   */
+  async totalsBetween(
+    propertyId: string,
+    from: Date,
+    to: Date,
+  ): Promise<{ currency: string; captured: string; refunded: string }[]> {
+    return this.tx(async (tx) => {
+      const orgId = tx.context.tenant.organizationId;
+      const captured = await tx.db
+        .selectFrom('app.pay_payment')
+        .select(['currency', 'amount'])
+        .where('organization_id', '=', orgId)
+        .where('property_id', '=', propertyId)
+        .where('status', '=', 'captured')
+        .where('captured_at', '>=', from)
+        .where('captured_at', '<', to)
+        .limit(20000)
+        .execute();
+      const refunded = await tx.db
+        .selectFrom('app.pay_refund')
+        .select(['currency', 'amount'])
+        .where('organization_id', '=', orgId)
+        .where('property_id', '=', propertyId)
+        .where('status', '=', 'succeeded')
+        .where('updated_at', '>=', from)
+        .where('updated_at', '<', to)
+        .limit(20000)
+        .execute();
+      const sums = new Map<string, { captured: bigint; refunded: bigint }>();
+      const bucket = (currency: string) => {
+        const existing = sums.get(currency);
+        if (existing !== undefined) return existing;
+        const created = { captured: 0n, refunded: 0n };
+        sums.set(currency, created);
+        return created;
+      };
+      for (const r of captured) bucket(r.currency).captured += scaled(r.amount);
+      for (const r of refunded) bucket(r.currency).refunded += scaled(r.amount);
+      const text = (v: bigint) => `${v / SCALE}.${String(v % SCALE).padStart(4, '0')}`;
+      return [...sums.entries()].map(([currency, v]) => ({
+        currency,
+        captured: text(v.captured),
+        refunded: text(v.refunded),
+      }));
+    });
+  }
+
+  /**
+   * Payments and refunds still pending (the day close lists them; they are not failures). No staff
+   * permission: O1 authorizes.
+   */
+  async pendingItems(propertyId: string): Promise<{
+    payments: { id: string; amount: string; currency: string }[];
+    refunds: { id: string; amount: string; currency: string }[];
+  }> {
+    return this.tx(async (tx) => {
+      const orgId = tx.context.tenant.organizationId;
+      const payments = await tx.db
+        .selectFrom('app.pay_payment')
+        .select(['id', 'amount', 'currency'])
+        .where('organization_id', '=', orgId)
+        .where('property_id', '=', propertyId)
+        .where('status', '=', 'pending')
+        .orderBy('id')
+        .limit(100)
+        .execute();
+      const refunds = await tx.db
+        .selectFrom('app.pay_refund')
+        .select(['id', 'amount', 'currency'])
+        .where('organization_id', '=', orgId)
+        .where('property_id', '=', propertyId)
+        .where('status', '=', 'pending')
+        .orderBy('id')
+        .limit(100)
+        .execute();
+      return { payments, refunds };
+    });
+  }
+
   // ---------------------------------------------------------------- internals
 
   private async openFolio(propertyId: string, folioId: string) {

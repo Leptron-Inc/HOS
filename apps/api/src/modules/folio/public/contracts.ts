@@ -20,6 +20,12 @@ export const FOLIO_PERMISSIONS = definePermissions([
     scopes: ['organization', 'property'],
   },
   {
+    code: 'folio:posting:backdate',
+    description:
+      'Post a charge or allowance to an earlier, closed business date, with a reason (night audit, TQ-04)',
+    scopes: ['organization', 'property'],
+  },
+  {
     code: 'folio:transfer',
     description: 'Transfer a posting to another folio (module map F1)',
     scopes: ['organization', 'property'],

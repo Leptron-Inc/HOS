@@ -5,6 +5,7 @@ import { DashboardPanel } from './DashboardPanel';
 import { FolioPanel } from './FolioPanel';
 import { FrontDeskPanel } from './FrontDeskPanel';
 import { HousekeepingPanel } from './HousekeepingPanel';
+import { NightAuditPanel } from './NightAuditPanel';
 import { Icon } from './icons';
 import { ReportsPanel } from './ReportsPanel';
 import { SetupPanel } from './SetupPanel';
@@ -88,7 +89,15 @@ interface Guest {
   readonly version: number;
 }
 type Tab =
-  'dashboard' | 'desk' | 'reservations' | 'new' | 'guests' | 'housekeeping' | 'reports' | 'setup';
+  | 'dashboard'
+  | 'desk'
+  | 'reservations'
+  | 'new'
+  | 'guests'
+  | 'housekeeping'
+  | 'reports'
+  | 'audit'
+  | 'setup';
 
 const MESSAGES: Readonly<Record<string, string>> = {
   'payment.exceeds_balance': 'The payment is more than the amount still owed on the folio.',
@@ -138,6 +147,7 @@ export function PropertyWorkspace(
 ) {
   const [businessDate, setBusinessDate] = useState<string | null>(null);
   const [dateError, setDateError] = useState<string | null>(null);
+  const [dateVersion, setDateVersion] = useState(0);
   useEffect(() => {
     apiFetch<{ date: string }>(
       props.baseUrl,
@@ -146,13 +156,21 @@ export function PropertyWorkspace(
     )
       .then((d) => setBusinessDate(d.date))
       .catch((e: unknown) => setDateError(describe(e)));
-  }, [props.baseUrl, props.token, props.organizationId, props.propertyId]);
+  }, [props.baseUrl, props.token, props.organizationId, props.propertyId, dateVersion]);
   if (businessDate === null)
     return dateError === null ? <p className="muted">Loading…</p> : <Problem text={dateError} />;
-  return <PropertyWorkspaceFor {...props} businessDate={businessDate} />;
+  return (
+    <PropertyWorkspaceFor
+      {...props}
+      businessDate={businessDate}
+      refreshDate={() => setDateVersion((v) => v + 1)}
+    />
+  );
 }
 
-function PropertyWorkspaceFor(props: Ctx & { readonly propertyName: string }) {
+function PropertyWorkspaceFor(
+  props: Ctx & { readonly propertyName: string; readonly refreshDate: () => void },
+) {
   const ctx: Ctx = props;
   const data = usePropertyData(ctx);
   const [tab, setTab] = useState<Tab>('dashboard');
@@ -203,6 +221,8 @@ function PropertyWorkspaceFor(props: Ctx & { readonly propertyName: string }) {
     );
   else if (tab === 'housekeeping') body = <HousekeepingPanel {...ctx} />;
   else if (tab === 'reports') body = <ReportsPanel {...ctx} />;
+  else if (tab === 'audit')
+    body = <NightAuditPanel {...ctx} open={open} dateChanged={props.refreshDate} />;
   else if (tab === 'setup') body = <SetupPanel {...ctx} changed={data.reload} />;
   else body = <Guests ctx={ctx} openGuest={openGuest} />;
   const items = [
@@ -212,6 +232,7 @@ function PropertyWorkspaceFor(props: Ctx & { readonly propertyName: string }) {
     ['new', 'New reservation'],
     ['guests', 'Guests'],
     ['housekeeping', 'Housekeeping'],
+    ['audit', 'Night audit'],
     ['reports', 'Reports'],
     ['setup', 'Setup'],
   ] as const;

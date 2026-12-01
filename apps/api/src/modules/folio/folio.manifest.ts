@@ -4,6 +4,18 @@ import type { Generated, ModuleManifest } from '../../kernel/public.js';
 export const FOLIO_MANIFEST: ModuleManifest = {
   module: 'fol',
   prefix: 'fol_',
+  auditRecords: {
+    // A charge or allowance posted to an earlier, closed business date (night audit, TQ-04).
+    backdated_posting: {
+      posting_id: 'internal',
+      kind: 'internal',
+      amount: 'internal',
+      currency: 'internal',
+      posted_to_business_date: 'internal',
+      entered_on_business_date: 'internal',
+      reason: 'internal',
+    },
+  },
   tables: [
     {
       table: 'app.fol_folio',

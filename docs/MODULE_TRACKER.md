@@ -174,7 +174,7 @@ operator-token unit tests; real-browser journey `tools/local/browser-check.mjs` 
 - Missing: a screen for per-night sellable totals (API `PUT inventory` exists); derived inventory and yield rules (none defined in sources); maintenance blocks (O3); packages (Q-02); copying rates between plans or years.
 - Dependencies: P1, P3, P8.
 - Evidence: `modules/inventory` (1,907 lines), 13 routes, migration `20261129000100`; tests `b1-inventory` (12, including 12 concurrent holds for one room: exactly one wins; commit versus expiry; reconciliation), unit `inventory-stay-dates`. Validated live: availability and prices (13,000 for two nights), the 5th booking for a 4-room type did not hold a room, early check-out released nights, held counts matched reservations.
-- Next action: night audit and daily closure (next core PMS feature, see CURRENT_STATE); then a sellable-totals screen; yield rules when defined.
+- Next action: a sellable-totals screen; yield rules when defined. (Night audit and daily closure: done 2026-12-02, see O1.)
 
 ### B2 Reservations Engine: IN PROGRESS
 - Implemented: create, modify, cancel, no-show; confirm only after a B1 commit; room assignment and availability list; check-in and check-out; recovery and reconciliation jobs; idempotency and optimistic concurrency; staff-entered sources (walk-in, phone, email, direct); web screens (list, new reservation, detail).
@@ -212,9 +212,11 @@ operator-token unit tests; real-browser journey `tools/local/browser-check.mjs` 
 
 ### O1 Front Desk Operations: IN PROGRESS
 - Implemented: arrivals, departures and in-house views with attention flags; check-in with room-ready rule and recorded override; check-out with folio-balance rule and recorded exception (needs `folio:close`); room moves; registration record (Q-09 default); walk-ins that resume after failure; exceptions list; screens including the new dashboard.
-- Missing: upgrades, extending or shortening an in-house stay (B2 forbids; needs a rate decision); early check-in and late check-out as fees or time rules (no policy); shifts and cashiering (Q-10); kiosk (Q-11); key issuance (O5); regulatory submissions (Q-19). Observation: `walk_in_failed` hides the reason.
+- Implemented since the audit (2026-12-02): **Night audit and property business date** (TQ-04 option B): business-day record per property with stored time zone, central business calendar used by B2/F1/M5/M9; pre-audit findings with severity and resolution; durable audit runs (one at a time, retry-safe, stalled-run recovery, failure details); no-show processing and room-night posting without duplicates; one-transaction close with an insert-only, checksummed daily snapshot; reconciliation of folio postings against M5 records; overrides with permission and reason; closed-date posting rules (F1: `folio:posting:backdate`, reason, audited); Night audit screen. Record: [drafts/SPEC_O1_NIGHT_AUDIT.md](drafts/SPEC_O1_NIGHT_AUDIT.md).
+- Missing: night-audit limits (no no-show fee, no recurring non-room charges, no POS/outlet or tax figures, figures computed just before the closing transaction so a posting in that instant is detected not prevented); upgrades, extending or shortening an in-house stay (B2 forbids; needs a rate decision); early check-in and late check-out as fees or time rules (no policy); shifts and cashiering (Q-10); kiosk (Q-11); key issuance (O5); regulatory submissions (Q-19). Observation: `walk_in_failed` hides the reason.
 - Dependencies: B1, B2, B3, F1, M5, O2, P5.
 - Evidence: `modules/frontdesk` (872 lines), 10 routes, migration `20261130000200`; tests `o1-frontdesk` (15), web `FrontDeskPanel` (2) and browser check. Validated live: dirty-room refusal and override recorded (`fd_exception`), balance refusal then exception, walk-in for a suite.
+- Evidence (night audit, 2026-12-02): migrations `20261201000100`, `20261202000100`; tests `o1-nightaudit` (12) and `o1-nightaudit-engine` (21: findings, overrides, failure and retry, atomic rollback, duplicate no-show, stalled-run recovery, simultaneous attempts, snapshot immutability and tamper detection, closed-date rules, Kolkata/Honolulu/UTC midnight transitions), unit `nightaudit-figures` (7), web `NightAuditPanel` (11), browser journey 25/25.
 - Next action: owner decisions on Q-10 and the early/late policies; map error codes to clear messages.
 
 ### O2 Housekeeping Management: IN PROGRESS
@@ -313,6 +315,7 @@ operator-token unit tests; real-browser journey `tools/local/browser-check.mjs` 
 ## 6. Finance & Accounting
 
 ### F1 Folio Management: IN PROGRESS
+- Implemented since the audit (2026-12-02): manual charge or allowance may be posted to an earlier closed business date only with `folio:posting:backdate` (fresh MFA) and a reason, audited as `folio.posting.backdated`; a later date is refused; reversals and transfers post on the open date.
 - Implemented: one folio per reservation opened at check-in; automatic room charges from nightly rates (property-date aware); manual charges; allowances with reason; reversal (once); transfer (once); summary; close at zero balance; folio screen. Postings are append-only.
 - Missing: taxes (F6; every posting is `tax_status = not_calculated`); folio structures beyond one per reservation (Q-28); approval of adjustments (Q-15 rules); POS and event postings; multi-currency; receivables for a balance left open at check-out (F3). All postings are dated in the property time zone and a folio cannot close while a payment is in flight (D-1 and D-3, fixed and verified 2026-12-01).
 - Dependencies: B2, M5, F6 (blocked).

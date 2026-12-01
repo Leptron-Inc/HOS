@@ -108,6 +108,24 @@ export interface ReservationView {
   readonly updated_at: string;
 }
 
+/**
+ * The property's business calendar (TQ-04, option B): implemented by O1's day close and given to B2 at
+ * wiring time, so that B2 does not depend on O1. Every method answers null for a property that has no
+ * business-day record yet; it then trades on its calendar date.
+ */
+export interface BusinessCalendar {
+  /** The open business date. */
+  currentDate(propertyId: string): Promise<string | null>;
+  /** The business date that was open at an instant. */
+  dateAt(propertyId: string, instant: Date): Promise<string | null>;
+  /** The business days overlapping a window, for mapping many instants to dates in memory. */
+  days(
+    propertyId: string,
+    from: Date,
+    to: Date,
+  ): Promise<readonly { date: string; from: Date; to: Date | null }[]>;
+}
+
 export interface CreateReservationInput {
   readonly guest_id: string;
   readonly room_type_id: string;

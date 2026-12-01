@@ -15,6 +15,10 @@ const Posting = z.strictObject({
   description: text(200),
   amount: amount(),
   reason: text(500).nullable().default(null),
+  business_date: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD')
+    .optional(),
 });
 const Reverse = z.strictObject({ reason: text(500) });
 const Transfer = z.strictObject({ to_folio_id: uuid(), reason: text(500) });

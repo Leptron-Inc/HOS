@@ -460,6 +460,57 @@ try {
       await waitFor(hasText('INR 7,000.00'), 'priced at the new rate');
     },
   );
+  // Night audit (O1, TQ-04): the screen shows the business date, the property time zone, the audit status
+  // and the checklist from the API; closing the day is a real, MFA-protected request that advances the
+  // date, writes a snapshot that can be verified, and records the run.
+  const tickIfPresent = (prefix) =>
+    evaluate(
+      `(() => { const l = [...document.querySelectorAll('label')].find((x) => x.textContent.trim().startsWith(${JSON.stringify(prefix)})); if (!l) return false; const i = l.querySelector('input'); if (!i.checked) i.click(); return true; })()`,
+    );
+  let auditDate = '';
+  await check(
+    'night audit: the screen shows the business date, time zone, status and checklist',
+    async () => {
+      await clickButton('Night audit');
+      await waitFor(hasText('Trading on (business date)'), 'business date metric');
+      await waitFor(hasText('Property time zone:'), 'property time zone');
+      await waitFor(hasText('Audit status'), 'audit status');
+      await waitFor(
+        `!!document.querySelector('table[aria-label="Reconciliation"]') || ${hasText('has been posted to')}`,
+        'reconciliation',
+      );
+      auditDate = await evaluate(
+        `(() => { const dt = [...document.querySelectorAll('dt')].find((x) => x.textContent.includes('Trading on')); return dt.parentElement.querySelector('dd').textContent.trim().slice(0, 10); })()`,
+      );
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(auditDate)) throw new Error(`bad business date ${auditDate}`);
+    },
+  );
+  await check(
+    'night audit: closing the day advances the business date and records the run',
+    async () => {
+      await tickIfPresent('Mark these');
+      await tickIfPresent('I have reviewed the checklist');
+      await waitFor(
+        `[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === ${JSON.stringify(`Close business day ${auditDate}`)} && !b.disabled)`,
+        'close button enabled',
+      );
+      await clickButton(`Close business day ${auditDate}`);
+      await waitFor(hasText(`Business day ${auditDate} closed`), 'closed message');
+      await waitFor(hasText('Daily snapshot recorded'), 'snapshot recorded');
+      await waitFor(
+        `!!document.querySelector('table[aria-label="Closed days"]') && !!document.querySelector('table[aria-label="Audit runs"]')`,
+        'closed days and runs tables',
+      );
+      await waitFor(
+        `(() => { const dt = [...document.querySelectorAll('dt')].find((x) => x.textContent.includes('Trading on')); return dt && dt.parentElement.querySelector('dd').textContent.trim().slice(0, 10) !== ${JSON.stringify(auditDate)}; })()`,
+        'the business date advanced',
+      );
+    },
+  );
+  await check('night audit: the closed day snapshot verifies through the API', async () => {
+    await clickButton(`Verify ${auditDate}`);
+    await waitFor(hasText('the stored figures match their checksum'), 'snapshot verified');
+  });
 } catch {
   /* reported above */
 } finally {

@@ -73,14 +73,11 @@ function validateRange(from: string, to: string): void {
     throw new ValidationError([{ path: 'to', message: `at most ${MAX_DAYS} days` }]);
 }
 
-function dayIn(zone: string, instant: Date): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: zone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(instant);
-}
+/**
+ * The business date can lag the calendar date (a late night audit), so events are read from this many
+ * days either side of the period and mapped to business dates; a lag longer than this is not reported.
+ */
+const LAG_DAYS = 15;
 
 function can(permission: string, propertyId: string): boolean {
   try {
@@ -127,7 +124,10 @@ function primaryCurrency(totals: ReadonlyMap<string, bigint>): {
 
 interface Frame {
   readonly zone: string;
+  /** The business date (the open business day, or the calendar date before the first day close). */
   readonly today: string;
+  /** The business date an instant belongs to. */
+  readonly dayOf: (instant: Date) => string;
 }
 
 interface OccupancyDay {
@@ -256,7 +256,7 @@ export class ReportsService {
     tx: Tx,
     eventId: string,
     kind: 'captured' | 'refunded',
-    p: { method: string; amount: string; currency: string },
+    p: { method: string; amount: string; currency: string; business_date?: string | undefined },
     propertyId: string,
     occurredAt: string,
   ): Promise<void> {
@@ -271,6 +271,7 @@ export class ReportsService {
         method: p.method,
         amount: p.amount,
         currency: p.currency,
+        business_date: p.business_date ?? null,
       })
       .onConflict((oc) => oc.columns(['organization_id', 'event_id']).doNothing())
       .execute();
@@ -436,14 +437,14 @@ export class ReportsService {
         .selectAll()
         .where('organization_id', '=', tx.context.tenant.organizationId)
         .where('property_id', '=', propertyId)
-        .where('occurred_at', '>=', new Date(`${addDays(from, -1)}T00:00:00Z`))
-        .where('occurred_at', '<', new Date(`${addDays(to, 2)}T00:00:00Z`))
+        .where('occurred_at', '>=', new Date(`${addDays(from, -LAG_DAYS)}T00:00:00Z`))
+        .where('occurred_at', '<', new Date(`${addDays(to, LAG_DAYS)}T00:00:00Z`))
         .limit(ROW_LIMIT)
         .execute();
       return rows;
     });
     const inRange = events
-      .map((e) => ({ ...e, date: dayIn(frame.zone, e.occurred_at) }))
+      .map((e) => ({ ...e, date: e.business_date ?? frame.dayOf(e.occurred_at) }))
       .filter((e) => e.date >= from && e.date <= to);
     const currencyTotals = new Map<string, bigint>();
     for (const e of inRange)
@@ -511,8 +512,8 @@ export class ReportsService {
         .selectAll()
         .where('organization_id', '=', tx.context.tenant.organizationId)
         .where('property_id', '=', propertyId)
-        .where('occurred_at', '>=', new Date(`${addDays(from, -1)}T00:00:00Z`))
-        .where('occurred_at', '<', new Date(`${addDays(to, 2)}T00:00:00Z`))
+        .where('occurred_at', '>=', new Date(`${addDays(from, -LAG_DAYS)}T00:00:00Z`))
+        .where('occurred_at', '<', new Date(`${addDays(to, LAG_DAYS)}T00:00:00Z`))
         .limit(ROW_LIMIT)
         .execute(),
     );
@@ -526,7 +527,7 @@ export class ReportsService {
     });
     const perDay = new Map(eachDay(from, to).map((d) => [d, blank()]));
     for (const e of events) {
-      const day = perDay.get(dayIn(frame.zone, e.occurred_at));
+      const day = perDay.get(frame.dayOf(e.occurred_at));
       if (day === undefined) continue;
       if (e.kind === 'task_completed') {
         day.tasks_completed += 1;
@@ -586,8 +587,8 @@ export class ReportsService {
         .selectFrom('app.rpt_guest_event')
         .select('occurred_at')
         .where('organization_id', '=', orgId)
-        .where('occurred_at', '>=', new Date(`${addDays(from, -1)}T00:00:00Z`))
-        .where('occurred_at', '<', new Date(`${addDays(to, 2)}T00:00:00Z`))
+        .where('occurred_at', '>=', new Date(`${addDays(from, -LAG_DAYS)}T00:00:00Z`))
+        .where('occurred_at', '<', new Date(`${addDays(to, LAG_DAYS)}T00:00:00Z`))
         .limit(ROW_LIMIT)
         .execute();
       const guestIds = [...new Set(stays.map((s) => s.guest_id))];
@@ -638,7 +639,7 @@ export class ReportsService {
       }
     }
     for (const p of profiles) {
-      const day = perDay.get(dayIn(frame.zone, p.occurred_at));
+      const day = perDay.get(frame.dayOf(p.occurred_at));
       if (day !== undefined) day.new_profiles += 1;
     }
     const total = blank();
@@ -920,9 +921,15 @@ export class ReportsService {
 
   private async frame(propertyId: string): Promise<Frame> {
     const zone = (await this.configuration.resolve(propertyId)).settings[TIME_ZONE.key]?.value;
+    const now = Date.now();
     return {
       zone: typeof zone === 'string' ? zone : 'UTC',
       today: await this.reservations.propertyToday(propertyId),
+      dayOf: await this.reservations.dateResolver(
+        propertyId,
+        new Date(now - 400 * 86_400_000),
+        new Date(now + 86_400_000),
+      ),
     };
   }
 

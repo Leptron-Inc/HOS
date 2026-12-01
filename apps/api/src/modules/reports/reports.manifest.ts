@@ -72,6 +72,7 @@ export const REPORTS_MANIFEST: ModuleManifest = {
         method: 'internal',
         amount: 'internal',
         currency: 'internal',
+        business_date: 'internal',
       },
     },
     {
@@ -157,6 +158,7 @@ export interface ReportsTables {
     method: string;
     amount: string;
     currency: string;
+    business_date: string | null;
   };
   'app.rpt_hk_event': {
     organization_id: string;

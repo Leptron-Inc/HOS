@@ -3,12 +3,21 @@ import type { Request, Response } from 'express';
 import { etag, parse, text, uuid, z } from '../../../kernel/public.js';
 import { PlatformServices } from '../../platform-services.js';
 import { GuestCreate } from './guests.controller.js';
-import { idempotentRequest, requiredVersion } from '../http-helpers.js';
+import { idempotentRequest, requiredVersion, sendWrite } from '../http-helpers.js';
 import { TenantRoute } from '../route-scope.js';
 
 const date = () => z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
 const Day = z.strictObject({ date: date().optional() });
 const Range = z.strictObject({ from: date(), to: date() });
+const CloseDay = z.strictObject({
+  business_date: date(),
+  mark_no_shows: z.boolean().default(false),
+  /** Blocking findings the caller closes over anyway (needs the override permission), each with a reason. */
+  overrides: z
+    .array(z.strictObject({ code: z.string().min(1).max(60), reason: text(500) }))
+    .max(20)
+    .default([]),
+});
 const Registration = z.strictObject({
   id_document_type: z.enum(['passport', 'national_id', 'driving_licence', 'other']),
   id_verified: z.boolean(),
@@ -36,6 +45,56 @@ const WalkIn = z.strictObject({
 @Controller('v1/organizations/:organizationId/properties/:propertyId/front-desk')
 export class FrontDeskController {
   constructor(private readonly services: PlatformServices) {}
+
+  /** Night audit (TQ-04): the business date, its checklist and the history of day closes. */
+  @Get('night-audit')
+  @TenantRoute('property')
+  nightAudit(@Param('propertyId') propertyId: string) {
+    return this.services.nightAudit.status(propertyId);
+  }
+
+  @Get('night-audit/days')
+  @TenantRoute('property')
+  async nightAuditDays(@Param('propertyId') propertyId: string) {
+    return { data: await this.services.nightAudit.history(propertyId) };
+  }
+
+  /** Every audit execution (completed, failed with its error, running). */
+  @Get('night-audit/runs')
+  @TenantRoute('property')
+  async nightAuditRuns(@Param('propertyId') propertyId: string) {
+    return { data: await this.services.nightAudit.runs(propertyId) };
+  }
+
+  /** The closed day's snapshot, with its integrity checks. */
+  @Get('night-audit/days/:date/snapshot')
+  @TenantRoute('property')
+  nightAuditSnapshot(@Param('propertyId') propertyId: string, @Param('date') day: string) {
+    return this.services.nightAudit.snapshot(propertyId, parse(date(), day));
+  }
+
+  @Post('night-audit/close')
+  @TenantRoute('property')
+  async closeDay(
+    @Param('propertyId') propertyId: string,
+    @Body() body: unknown,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const input = parse(CloseDay, body);
+    return sendWrite(
+      response,
+      await this.services.nightAudit.close(
+        propertyId,
+        {
+          businessDate: input.business_date,
+          markNoShows: input.mark_no_shows,
+          overrides: input.overrides,
+        },
+        idempotentRequest(request),
+      ),
+    );
+  }
 
   @Get('arrivals')
   @TenantRoute('property')

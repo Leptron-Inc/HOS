@@ -1,5 +1,26 @@
 import type { Generated, ModuleManifest } from '../../kernel/public.js';
 
+const idempotency = (table: string) =>
+  ({
+    table,
+    scope: 'organization',
+    retention: 'transient',
+    deletableBy: ['hos_worker'],
+    columns: {
+      organization_id: 'internal',
+      actor_id: 'internal',
+      operation: 'internal',
+      idempotency_key: 'internal',
+      request_fingerprint: 'internal',
+      response_status: 'internal',
+      response_headers: 'internal',
+      response_body: 'internal',
+      created_at: 'internal',
+      completed_at: 'internal',
+      expires_at: 'internal',
+    },
+  }) as const;
+
 /** O1 Front Desk Operations: table manifest (B-05). Only what no other module owns. */
 export const FRONTDESK_MANIFEST: ModuleManifest = {
   module: 'fd',
@@ -39,6 +60,64 @@ export const FRONTDESK_MANIFEST: ModuleManifest = {
       },
     },
     {
+      table: 'app.fd_business_day',
+      scope: 'property',
+      retention: 'financial',
+      columns: {
+        organization_id: 'internal',
+        property_id: 'internal',
+        business_date: 'internal',
+        status: 'internal',
+        opened_at: 'internal',
+        closed_at: 'internal',
+        closed_by: 'internal',
+        time_zone: 'internal',
+        tzdb_version: 'internal',
+        summary: 'internal',
+        version: 'internal',
+      },
+    },
+    {
+      table: 'app.fd_night_audit_run',
+      scope: 'property',
+      retention: 'financial',
+      columns: {
+        id: 'internal',
+        organization_id: 'internal',
+        property_id: 'internal',
+        business_date: 'internal',
+        attempt: 'internal',
+        status: 'internal',
+        started_at: 'internal',
+        started_by: 'internal',
+        heartbeat_at: 'internal',
+        finished_at: 'internal',
+        mark_no_shows: 'internal',
+        exceptions: 'internal',
+        overrides: 'internal',
+        steps: 'internal',
+        error_code: 'internal',
+        error_detail: 'internal',
+        next_business_date: 'internal',
+      },
+    },
+    {
+      table: 'app.fd_business_day_snapshot',
+      scope: 'property',
+      retention: 'financial',
+      columns: {
+        id: 'internal',
+        organization_id: 'internal',
+        property_id: 'internal',
+        business_date: 'internal',
+        run_id: 'internal',
+        figures: 'internal',
+        checksum: 'internal',
+        created_at: 'internal',
+        created_by: 'internal',
+      },
+    },
+    {
       table: 'app.fd_exception',
       scope: 'property',
       retention: 'financial',
@@ -56,6 +135,7 @@ export const FRONTDESK_MANIFEST: ModuleManifest = {
         created_by: 'internal',
       },
     },
+    idempotency('app.fd_idempotency_key'),
   ],
 };
 
@@ -63,6 +143,49 @@ export type IdDocumentType = 'passport' | 'national_id' | 'driving_licence' | 'o
 export type ExceptionKind = 'room_not_ready' | 'balance_due';
 
 export interface FrontDeskTables {
+  'app.fd_business_day': {
+    organization_id: string;
+    property_id: string;
+    business_date: string;
+    status: 'open' | 'closed';
+    opened_at: Date;
+    closed_at: Date | null;
+    closed_by: string | null;
+    time_zone: string;
+    tzdb_version: string;
+    summary: unknown;
+    version: Generated<number>;
+  };
+  'app.fd_night_audit_run': {
+    id: string;
+    organization_id: string;
+    property_id: string;
+    business_date: string;
+    attempt: number;
+    status: 'running' | 'completed' | 'failed';
+    started_at: Date;
+    started_by: string;
+    heartbeat_at: Date;
+    finished_at: Date | null;
+    mark_no_shows: boolean;
+    exceptions: unknown;
+    overrides: unknown;
+    steps: unknown;
+    error_code: string | null;
+    error_detail: string | null;
+    next_business_date: string | null;
+  };
+  'app.fd_business_day_snapshot': {
+    id: string;
+    organization_id: string;
+    property_id: string;
+    business_date: string;
+    run_id: string;
+    figures: unknown;
+    checksum: string;
+    created_at: Generated<Date>;
+    created_by: string;
+  };
   'app.fd_registration': {
     organization_id: string;
     property_id: string;

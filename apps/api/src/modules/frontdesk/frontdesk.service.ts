@@ -127,6 +127,15 @@ export class FrontDeskService {
 
   // ---------------------------------------------------------------- views
 
+  /** Front-desk rows (guest, room, flags, balance) for reservation views the caller already has. */
+  rowsFor(
+    propertyId: string,
+    views: readonly ReservationView[],
+    withBalance: boolean,
+  ): Promise<StayRow[]> {
+    return this.compose(propertyId, views, withBalance);
+  }
+
   async list(
     propertyId: string,
     kind: 'arrivals' | 'departures' | 'in_house',

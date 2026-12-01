@@ -43,7 +43,7 @@ import {
   TaskCompleted,
 } from '../modules/housekeeping/public/index.js';
 import { ReportsService } from '../modules/reports/public/index.js';
-import { FrontDeskService } from '../modules/frontdesk/public/index.js';
+import { FrontDeskService, NightAuditService } from '../modules/frontdesk/public/index.js';
 import { REPORTS_MANIFEST, type ReportsTables } from '../modules/reports/reports.manifest.js';
 import {
   HOUSEKEEPING_MANIFEST,
@@ -138,6 +138,7 @@ export class PlatformServices {
   readonly housekeeping: HousekeepingService;
   readonly reports: ReportsService;
   readonly frontDesk: FrontDeskService;
+  readonly nightAudit: NightAuditService;
   /** The local test payment provider (development and tests only; null in production). */
   readonly testPaymentProvider: TestPaymentProvider | null;
   private readonly extraPools: pg.Pool[] = [];
@@ -347,6 +348,17 @@ export class PlatformServices {
       this.folios,
       this.testPaymentProvider === null ? [] : [this.testPaymentProvider],
     );
+    // The business day (TQ-04, option B): O1 owns it and B2 reads it, so reservations, folios,
+    // payments and reports all trade on one date.
+    this.nightAudit = new NightAuditService(
+      this.tenantDb,
+      this.idempotency,
+      this.reservations,
+      this.folios,
+      this.payments,
+      this.frontDesk,
+    );
+    this.reservations.useCalendar(this.nightAudit);
   }
 
   /** The provisioning identity holds exactly the provisioning permission, organization-wide (CX-15). */
