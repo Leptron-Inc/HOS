@@ -23,7 +23,19 @@ export {
   PermissionDeniedError,
   requirePermission,
   runWithGrants,
+  configureMfaPolicy,
+  currentAssuranceHasMfa,
+  MfaRequiredError,
+  privilegedAssuranceFailure,
 } from './authorizer.js';
+export {
+  isPrivilegedPermission,
+  isPrivilegedRole,
+  mfaFailure,
+  PRIVILEGED_PERMISSIONS,
+  type AuthAssurance,
+  type MfaFailure,
+} from './mfa-policy.js';
 export {
   definePlatformIdentity,
   platformIdentity,

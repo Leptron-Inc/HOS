@@ -15,7 +15,14 @@ export const SECURITY_PERMISSIONS = definePermissions([
   },
   {
     code: 'compliance:data_request:process',
-    description: 'Receive and process data-protection requests',
+    description:
+      'Receive and process data-protection requests, and download access-request exports',
+    scopes: ['organization'],
+  },
+  {
+    // Closure item B: review of access requests before any personal data is exported.
+    code: 'compliance:data_request:approve',
+    description: 'Approve or reject data-protection access requests',
     scopes: ['organization'],
   },
 ]);
@@ -27,7 +34,7 @@ export const DataRequestReceived = defineEvent({
   schema: z.strictObject({
     request_id: id,
     request_type: z.enum(['access', 'erasure']),
-    subject_type: z.enum(['user']),
+    subject_type: z.enum(['user', 'guest']),
     subject_id: id,
   }),
 });
@@ -59,4 +66,27 @@ export function declareDataSubjectParticipant(
 }
 export function dataSubjectParticipants(subjectType: string): string[] {
   return [...(participants.get(subjectType) ?? [])].sort();
+}
+
+/**
+ * Access-request exporters (closure item B). Every module that holds personal data about a subject
+ * type supplies one, next to its erasure handler (E-34). An exporter reads ONLY its own tables, one
+ * short transaction per page, and returns only the subject's own data (data minimization: no other
+ * people's identifiers, no secrets, no internal correlation values). An access request whose
+ * required modules do not all have an exporter fails; it is never marked completed.
+ */
+export interface DataSubjectExportPage {
+  readonly records: readonly Record<string, unknown>[];
+  /** Opaque cursor of the next page, or null when the module has no more data. */
+  readonly next: string | null;
+}
+export interface DataSubjectExporter {
+  readonly module: string;
+  readonly subjectTypes: readonly string[];
+  /** Runs under the request's tenant context and the export identity's grants. */
+  exportPage(
+    subjectType: string,
+    subjectId: string,
+    cursor: string | null,
+  ): Promise<DataSubjectExportPage>;
 }

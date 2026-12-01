@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import type pg from 'pg';
 import { canonicalJson, GENESIS_HASH, sha256 } from '../canonical-json.js';
 import { isUuid, uuidv7 } from '../ids.js';
@@ -44,6 +45,11 @@ export const REASON_CODES: Readonly<Record<DenialOutcome, readonly string[]>> = 
     'realm_mismatch',
     'provisioning_scope_only',
     'machine_scope',
+    // Security-log operations interface (closure item D).
+    'security_ops_disabled',
+    'security_ops_scope_missing',
+    'grant_lifetime_exceeded',
+    'mfa_required',
   ],
   context_mismatch: [
     'payload_tenant_mismatch',
@@ -74,11 +80,44 @@ export interface Denial {
   readonly sourceAddress: string | null;
 }
 
+/** Reads of the log, each recorded in the log itself (map §7.2). */
+export const LOG_ACCESS_REASONS = ['events_read', 'verification_read', 'rules_read'] as const;
+export type LogAccessReason = (typeof LOG_ACCESS_REASONS)[number];
+
+type RecordOutcome = DenialOutcome | 'fidelity_mode' | 'log_access';
+const ALL_REASON_CODES: Readonly<Record<RecordOutcome, readonly string[]>> = {
+  ...REASON_CODES,
+  fidelity_mode: ['enabled', 'disabled'],
+  log_access: LOG_ACCESS_REASONS,
+};
+/** A record of any outcome: a denial, a full-fidelity mode change or a log access. */
+type LogRecord = Omit<Denial, 'outcome'> & { readonly outcome: RecordOutcome };
+
 export interface FidelityScope {
   readonly sourceAddress?: string;
   readonly routeTemplate?: string;
   readonly claimedTenant?: string;
 }
+
+/** A durable full-fidelity rule (audit.security_fidelity_rule), shared by every writer instance. */
+export interface FidelityRule {
+  readonly id: string;
+  readonly sourceAddress: string | null;
+  readonly routeTemplate: string | null;
+  readonly claimedTenant: string | null;
+  readonly enabledAt: Date;
+  readonly enabledUntil: Date;
+}
+
+/** Raised for an invalid full-fidelity request (scope or duration). */
+export class FidelityRuleError extends Error {
+  constructor(readonly code: 'scope_invalid' | 'duration_invalid' | 'rule_not_active') {
+    super(code);
+    this.name = 'FidelityRuleError';
+  }
+}
+
+export const FIDELITY_MAX_SECONDS = 86_400;
 
 export interface SecurityEventWriterOptions {
   readonly cellId: string;
@@ -86,7 +125,16 @@ export interface SecurityEventWriterOptions {
   /** Aggregation window for denials without a verified actor (short and fixed, map §7.2). */
   readonly aggregationWindowMs: number;
   readonly onWriteFailure: (reason: string) => void;
+  /** How often each instance reloads the full-fidelity rules; bounds how late a change applies. */
+  readonly fidelityRefreshMs?: number;
   readonly now?: () => Date;
+}
+
+/** IPv4-mapped IPv6 addresses compare equal to their IPv4 form. */
+function normalizeAddress(address: string | null): string | null {
+  if (address === null) return null;
+  const lower = address.toLowerCase();
+  return lower.startsWith('::ffff:') && isIP(lower.slice(7)) === 4 ? lower.slice(7) : lower;
 }
 
 interface Pending {
@@ -102,7 +150,9 @@ const METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIO
 export class SecurityEventWriter {
   private readonly pending = new Map<string, Pending>();
   private readonly firstSeen = new Map<string, string>();
-  private fidelity: { scope: FidelityScope; until: Date } | null = null;
+  private rules: readonly FidelityRule[] = [];
+  private rulesTimer: NodeJS.Timeout | undefined;
+  private refreshing: Promise<void> | undefined;
   private timer: NodeJS.Timeout | undefined;
   private chain: Promise<unknown> = Promise.resolve();
 
@@ -180,38 +230,220 @@ export class SecurityEventWriter {
     }
   }
 
-  /** Full-fidelity mode for a scope and a limited time; the switch is itself recorded. */
-  async setFidelityMode(
-    scope: FidelityScope | null,
-    until: Date | null,
-    actor: Denial['actor'],
+  /** Starts the periodic reload of the durable full-fidelity rules (idempotent). */
+  startFidelityRefresh(): void {
+    if (this.rulesTimer !== undefined) return;
+    void this.refreshFidelityRules();
+    this.rulesTimer = setInterval(
+      () => void this.refreshFidelityRules(),
+      this.options.fidelityRefreshMs ?? 2_000,
+    );
+    this.rulesTimer.unref();
+  }
+
+  /**
+   * Reloads the active rules. On failure the previous rules stay (each still expires on its own
+   * time) and P6 is alerted: denials are then aggregated as normal, and first occurrences are
+   * still recorded individually, so no pattern goes unrecorded.
+   */
+  refreshFidelityRules(): Promise<void> {
+    this.refreshing ??= (async () => {
+      try {
+        const result = await this.pool.query<{
+          id: string;
+          source_address: string | null;
+          route_template: string | null;
+          claimed_tenant_id_untrusted: string | null;
+          enabled_at: Date;
+          enabled_until: Date;
+        }>(
+          `SELECT id, host(source_address) AS source_address, route_template, claimed_tenant_id_untrusted,
+                  enabled_at, enabled_until
+             FROM audit.security_fidelity_rule
+            WHERE disabled_at IS NULL AND enabled_until > clock_timestamp()
+            ORDER BY enabled_at`,
+        );
+        this.rules = result.rows.map(toRule);
+      } catch {
+        this.options.onWriteFailure('security_fidelity_refresh_failed');
+      } finally {
+        this.refreshing = undefined;
+      }
+    })();
+    return this.refreshing;
+  }
+
+  /** The active rules as this instance currently applies them. */
+  activeFidelityRules(): readonly FidelityRule[] {
+    const now = this.now();
+    return this.rules.filter((rule) => rule.enabledUntil > now);
+  }
+
+  /**
+   * Turns full-fidelity mode on for a defined scope and a limited time (map §7.2). The rule and its
+   * hash-chained `mode_change` record commit in one transaction; every instance applies the rule
+   * within its refresh interval. Throws if the change cannot be recorded.
+   */
+  async enableFidelity(
+    scope: FidelityScope,
+    durationSeconds: number,
+    actor: NonNullable<Denial['actor']>,
     requestId: string,
-  ): Promise<void> {
-    this.fidelity = scope === null || until === null ? null : { scope, until };
+  ): Promise<FidelityRule> {
+    const sourceAddress = scope.sourceAddress ?? null;
+    const routeTemplate = scope.routeTemplate ?? null;
+    const claimedTenant = scope.claimedTenant ?? null;
+    if (
+      (sourceAddress === null && routeTemplate === null && claimedTenant === null) ||
+      (sourceAddress !== null && isIP(sourceAddress) === 0) ||
+      (routeTemplate !== null && !/^\/[A-Za-z0-9/:_.-]{0,299}$/.test(routeTemplate)) ||
+      (claimedTenant !== null && !isUuid(claimedTenant))
+    ) {
+      throw new FidelityRuleError('scope_invalid');
+    }
+    if (
+      !Number.isInteger(durationSeconds) ||
+      durationSeconds < 60 ||
+      durationSeconds > FIDELITY_MAX_SECONDS
+    ) {
+      throw new FidelityRuleError('duration_invalid');
+    }
+    const id = uuidv7();
+    let rule: FidelityRule | undefined;
     await this.write(
       'mode_change',
       {
-        component: 'security_log',
-        routeTemplate: scope?.routeTemplate ?? null,
-        httpMethod: null,
-        outcome: 'fidelity_mode' as DenialOutcome,
-        reason: scope === null ? 'disabled' : 'enabled',
-        requestId,
-        actor,
-        tenantStatus: 'not_evaluated',
-        targetTenantId: null,
-        claimedTenantUntrusted:
-          scope?.claimedTenant !== undefined && isUuid(scope.claimedTenant)
-            ? scope.claimedTenant
-            : null,
-        clientCorrelationUntrusted: null,
-        sourceAddress: scope?.sourceAddress ?? null,
+        ...this.operationRecord('fidelity_mode', 'enabled', actor, requestId),
+        routeTemplate,
+        claimedTenantUntrusted: claimedTenant,
+        sourceAddress: normalizeAddress(sourceAddress),
       },
       null,
+      {
+        strict: true,
+        prepare: async (client) => {
+          const inserted = await client.query(
+            `INSERT INTO audit.security_fidelity_rule
+               (id, source_address, route_template, claimed_tenant_id_untrusted, enabled_until, enabled_by)
+             VALUES ($1, $2, $3, $4, clock_timestamp() + make_interval(secs => $5), $6)
+             RETURNING id, host(source_address) AS source_address, route_template, claimed_tenant_id_untrusted,
+                       enabled_at, enabled_until`,
+            [
+              id,
+              normalizeAddress(sourceAddress),
+              routeTemplate,
+              claimedTenant,
+              durationSeconds,
+              actor.id,
+            ],
+          );
+          rule = toRule(inserted.rows[0]);
+          return {};
+        },
+      },
     );
+    await this.refreshFidelityRules();
+    if (rule === undefined) throw new Error('fidelity rule not recorded');
+    return rule;
+  }
+
+  /** Turns a rule off before it expires; the change is recorded in the same transaction. */
+  async disableFidelity(
+    ruleId: string,
+    actor: NonNullable<Denial['actor']>,
+    requestId: string,
+  ): Promise<boolean> {
+    if (!isUuid(ruleId)) return false;
+    try {
+      await this.write(
+        'mode_change',
+        this.operationRecord('fidelity_mode', 'disabled', actor, requestId),
+        null,
+        {
+          strict: true,
+          prepare: async (client) => {
+            const updated = await client.query<{
+              source_address: string | null;
+              route_template: string | null;
+              claimed_tenant_id_untrusted: string | null;
+            }>(
+              `UPDATE audit.security_fidelity_rule SET disabled_at = clock_timestamp(), disabled_by = $2
+                WHERE id = $1 AND disabled_at IS NULL AND enabled_until > clock_timestamp()
+                RETURNING host(source_address) AS source_address, route_template, claimed_tenant_id_untrusted`,
+              [ruleId, actor.id],
+            );
+            const row = updated.rows[0];
+            if (row === undefined) throw new FidelityRuleError('rule_not_active');
+            return {
+              routeTemplate: row.route_template,
+              claimedTenantUntrusted: row.claimed_tenant_id_untrusted,
+              sourceAddress: row.source_address,
+            };
+          },
+        },
+      );
+    } catch (error) {
+      if (error instanceof FidelityRuleError) return false;
+      throw error;
+    }
+    await this.refreshFidelityRules();
+    return true;
+  }
+
+  /**
+   * Records one read of the log before its data is returned (map §7.2). Returns false when the
+   * record could not be written: the caller must then refuse the read.
+   */
+  async recordAccess(access: {
+    readonly reason: LogAccessReason;
+    readonly actor: NonNullable<Denial['actor']>;
+    readonly requestId: string;
+    readonly routeTemplate: string | null;
+    readonly httpMethod: string | null;
+    readonly sourceAddress: string | null;
+  }): Promise<boolean> {
+    const id = await this.write(
+      'individual',
+      this.sanitize({
+        ...this.operationRecord('log_access', access.reason, access.actor, access.requestId),
+        routeTemplate: access.routeTemplate,
+        httpMethod: access.httpMethod,
+        sourceAddress: access.sourceAddress,
+      }),
+      null,
+    );
+    return id !== undefined;
+  }
+
+  private operationRecord(
+    outcome: 'fidelity_mode' | 'log_access',
+    reason: string,
+    actor: NonNullable<Denial['actor']>,
+    requestId: string,
+  ): LogRecord {
+    if (!ALL_REASON_CODES[outcome].includes(reason)) throw new Error('reason code not allowed');
+    return {
+      component: 'security_log',
+      routeTemplate: null,
+      httpMethod: null,
+      outcome,
+      reason,
+      requestId: requestId.slice(0, 64),
+      actor,
+      tenantStatus: 'not_evaluated',
+      targetTenantId: null,
+      claimedTenantUntrusted: null,
+      clientCorrelationUntrusted: null,
+      sourceAddress: null,
+    };
   }
 
   async close(): Promise<void> {
+    if (this.rulesTimer !== undefined) {
+      clearInterval(this.rulesTimer);
+      this.rulesTimer = undefined;
+    }
+    await this.refreshing;
     await this.flush();
     await this.chain;
   }
@@ -226,22 +458,17 @@ export class SecurityEventWriter {
   }
 
   private inFidelityScope(denial: Denial): boolean {
-    const mode = this.fidelity;
-    if (mode === null) return false;
-    if (this.now() > mode.until) {
-      this.fidelity = null;
-      return false;
-    }
-    const s = mode.scope;
-    return (
-      (s.sourceAddress === undefined || s.sourceAddress === denial.sourceAddress) &&
-      (s.routeTemplate === undefined || s.routeTemplate === denial.routeTemplate) &&
-      (s.claimedTenant === undefined || s.claimedTenant === denial.claimedTenantUntrusted)
+    const address = normalizeAddress(denial.sourceAddress);
+    return this.activeFidelityRules().some(
+      (rule) =>
+        (rule.sourceAddress === null || normalizeAddress(rule.sourceAddress) === address) &&
+        (rule.routeTemplate === null || rule.routeTemplate === denial.routeTemplate) &&
+        (rule.claimedTenant === null || rule.claimedTenant === denial.claimedTenantUntrusted),
     );
   }
 
-  private sanitize(denial: Denial): Denial {
-    if (!REASON_CODES[denial.outcome]?.includes(denial.reason)) {
+  private sanitize<T extends LogRecord>(denial: T): T {
+    if (!ALL_REASON_CODES[denial.outcome]?.includes(denial.reason)) {
       throw new Error('reason code is not on the fixed list for this outcome');
     }
     if (denial.targetTenantId !== null && denial.tenantStatus !== 'verified_not_authorized') {
@@ -268,8 +495,14 @@ export class SecurityEventWriter {
   /** Writes one record in its own short transaction; serialized per writer instance. */
   private write(
     recordType: 'individual' | 'aggregate' | 'mode_change',
-    denial: Denial,
+    base: LogRecord,
     aggregate: { firstOccurrenceId: string; count: number; firstSeen: Date; lastSeen: Date } | null,
+    options: {
+      /** Rethrow instead of swallowing (operations whose effect must not happen unrecorded). */
+      readonly strict?: boolean;
+      /** Runs first in the same transaction; may complete the record from what it changed. */
+      readonly prepare?: (client: pg.PoolClient) => Promise<Partial<LogRecord>>;
+    } = {},
   ): Promise<string | undefined> {
     const run = async (): Promise<string | undefined> => {
       const client = await this.pool.connect();
@@ -280,6 +513,8 @@ export class SecurityEventWriter {
       client.on('error', onError);
       try {
         await client.query('BEGIN');
+        const denial: LogRecord =
+          options.prepare === undefined ? base : { ...base, ...(await options.prepare(client)) };
         await client.query(
           `INSERT INTO audit.security_chain_head (chain_id, id, last_sequence, last_hash, updated_at)
            VALUES ('cell', $1, 0, $2, now()) ON CONFLICT (chain_id) DO NOTHING`,
@@ -356,11 +591,14 @@ export class SecurityEventWriter {
         );
         await client.query('COMMIT');
         return record.id;
-      } catch {
-        await client.query('ROLLBACK').catch((error: unknown) => {
-          broken = error instanceof Error ? error : new Error('rollback failed');
+      } catch (error) {
+        await client.query('ROLLBACK').catch((rollbackError: unknown) => {
+          broken = rollbackError instanceof Error ? rollbackError : new Error('rollback failed');
         });
-        this.options.onWriteFailure('security_event_write_failed');
+        if (!(error instanceof FidelityRuleError)) {
+          this.options.onWriteFailure('security_event_write_failed');
+        }
+        if (options.strict === true) throw error;
         return undefined;
       } finally {
         client.off('error', onError);
@@ -461,4 +699,23 @@ export async function verifySecurityChain(
     }
   }
   return { records: expected - 1, valid: true };
+}
+
+function toRule(row: unknown): FidelityRule {
+  const r = row as {
+    id: string;
+    source_address: string | null;
+    route_template: string | null;
+    claimed_tenant_id_untrusted: string | null;
+    enabled_at: Date;
+    enabled_until: Date;
+  };
+  return {
+    id: r.id,
+    sourceAddress: r.source_address,
+    routeTemplate: r.route_template,
+    claimedTenant: r.claimed_tenant_id_untrusted,
+    enabledAt: r.enabled_at,
+    enabledUntil: r.enabled_until,
+  };
 }

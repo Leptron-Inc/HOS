@@ -192,3 +192,14 @@ export function kernelConnection<DB>(tx: TenantTx<DB>): pg.PoolClient {
   if (connection === undefined) throw new ContextMissingError('not a kernel tenant transaction');
   return connection;
 }
+
+/**
+ * Serializes concurrent transactions of one tenant on a named resource for the rest of the
+ * transaction (a transaction-scoped advisory lock, released at commit or rollback). The key is
+ * namespaced by organization and module, so tenants never contend with each other.
+ */
+export async function lockResource<DB>(tx: TenantTx<DB>, key: string): Promise<void> {
+  await kernelConnection(tx).query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+    `${tx.context.tenant.organizationId}|${tx.module}|${key}`,
+  ]);
+}

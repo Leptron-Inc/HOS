@@ -93,3 +93,67 @@ jobs:
         env:
           # Administrator of the disposable CI PostgreSQL service: each run creates and drops its own database.
           HOS_TEST_ADMIN_URL: postgres://hos_ci@localhost:5432/hos_ci
+
+  e2e:
+    # The whole stack (identity service, cell API and worker, Control Plane, both web apps) on a
+    # disposable PostgreSQL, driven through the browser: sign-in security checks and the hotel
+    # journey (tools/local/browser-check.mjs, 16 checks).
+    name: End-to-end (full stack, browser)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TURBO_TELEMETRY_DISABLED: '1'
+      DO_NOT_TRACK: '1'
+    services:
+      postgres:
+        image: postgres:18.7
+        env:
+          POSTGRES_USER: hos_ci
+          POSTGRES_DB: hos_ci
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U hos_ci -d hos_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js (version from .nvmrc)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install pnpm (exact version)
+        run: npm install --global pnpm@12.23.0
+
+      - name: Locate the pnpm store
+        run: echo "PNPM_STORE_PATH=$(pnpm store path --silent)" >> "$GITHUB_ENV"
+
+      - name: Cache the pnpm store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.PNPM_STORE_PATH }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-store-${{ runner.os }}-
+
+      - name: Install dependencies (lockfile must be up to date)
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - name: Full stack and browser journey
+        run: HOS_BROWSER="$(command -v google-chrome)" bash tools/local/ci-e2e.sh
+        env:
+          PG_ADMIN_URL: postgres://hos_ci@localhost:5432/hos_ci
+
+      - name: Service logs (on failure)
+        if: failure()
+        run: tail -n 60 .local/logs/*.log || true

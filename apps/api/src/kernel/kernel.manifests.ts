@@ -98,6 +98,25 @@ export const AUDIT_KERNEL_MANIFEST: ModuleManifest = {
         updated_at: 'internal',
       },
     },
+    {
+      // Full-fidelity mode rules (closure item D, map §7.2): never deleted; disabled at most once.
+      table: 'audit.security_fidelity_rule',
+      scope: 'system',
+      retention: 'security',
+      kernelOwned: true,
+      lookupIndexes: ['security_fidelity_rule_active_idx'],
+      columns: {
+        id: 'internal',
+        source_address: 'personal',
+        route_template: 'internal',
+        claimed_tenant_id_untrusted: 'internal',
+        enabled_at: 'internal',
+        enabled_until: 'internal',
+        enabled_by: 'internal',
+        disabled_at: 'internal',
+        disabled_by: 'internal',
+      },
+    },
   ],
 };
 
@@ -164,6 +183,22 @@ export const EVENTING_KERNEL_MANIFEST: ModuleManifest = {
         replay_requested_at: 'internal',
         replayed_at: 'internal',
         version: 'internal',
+      },
+    },
+    {
+      table: 'eventing.cache_invalidation',
+      scope: 'organization',
+      retention: 'transient',
+      kernelOwned: true,
+      deletableBy: ['hos_relay'],
+      lookupIndexes: ['cache_invalidation_created_idx', 'cache_invalidation_sequence_key'],
+      columns: {
+        id: 'internal',
+        sequence: 'internal',
+        organization_id: 'internal',
+        cache: 'internal',
+        cache_key: 'internal',
+        created_at: 'internal',
       },
     },
     {

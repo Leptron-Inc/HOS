@@ -21,7 +21,7 @@ import {
   type DeadLetterView,
   type EventEnvelope,
 } from '../../kernel/public.js';
-import { requirePermission } from '../iam/public/authorizer.js';
+import { currentAssuranceHasMfa, requirePermission } from '../iam/public/authorizer.js';
 import { WORKFLOW_MANIFEST, type WorkflowTables } from './workflow.manifest.js';
 import {
   ApprovalApproved,
@@ -98,6 +98,8 @@ export interface ClaimedStep {
     readonly kind: 'user' | 'service_identity' | 'support_session';
   };
   readonly operationId: string;
+  /** Whether the initiator had verified MFA when the work was started (closure item A). */
+  readonly initiatedWithMfa: boolean;
 }
 
 /**
@@ -284,6 +286,7 @@ export class WorkflowService {
           input.propertyId,
           input.input,
           tx.context.actor,
+          currentAssuranceHasMfa(),
         );
         return { status: 201, headers: { etag: etag(instance.version) }, body: instance };
       }),
@@ -437,6 +440,7 @@ export class WorkflowService {
           input: row.input,
           initiator: { id: row.initiated_by, realm: row.initiated_realm, kind: row.initiated_kind },
           operationId: uuidv5(OPERATION_NAMESPACE, `${row.id}/${row.current_step}/${attempt}`),
+          initiatedWithMfa: row.initiated_with_mfa,
         };
       },
     );
@@ -665,6 +669,7 @@ export class WorkflowService {
             owner_id: ctx.actor.id,
             owner_realm: ctx.actor.realm,
             owner_kind: ctx.actor.kind,
+            owner_with_mfa: currentAssuranceHasMfa(),
             created_by: ctx.actor.id,
             updated_by: ctx.actor.id,
           })
@@ -718,6 +723,7 @@ export class WorkflowService {
         task.property_id,
         task.input,
         { id: task.owner_id, realm: task.owner_realm, kind: task.owner_kind },
+        task.owner_with_mfa,
       );
       let next = task.next_run_at.getTime() + task.interval_seconds * 1000;
       if (next <= Date.now()) next = Date.now() + task.interval_seconds * 1000; // never a burst of catch-up runs
@@ -757,6 +763,7 @@ export class WorkflowService {
         envelope.property_id,
         { event_id: envelope.event_id, payload: envelope.payload },
         envelope.actor,
+        false, // no verified MFA context travels with an event
       );
     }
     return definitions.length;
@@ -809,6 +816,7 @@ export class WorkflowService {
       realm: 'hotel_employee' | 'guest' | 'machine';
       kind: 'user' | 'service_identity' | 'support_session';
     },
+    initiatedWithMfa: boolean,
   ): Promise<InstanceView> {
     const definition = await tx.db
       .selectFrom('app.wf_definition')
@@ -834,6 +842,7 @@ export class WorkflowService {
         initiated_by: initiator.id,
         initiated_realm: initiator.realm,
         initiated_kind: initiator.kind,
+        initiated_with_mfa: initiatedWithMfa,
         created_by: tx.context.actor.id,
         updated_by: tx.context.actor.id,
       })

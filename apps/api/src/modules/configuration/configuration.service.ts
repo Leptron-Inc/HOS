@@ -10,6 +10,9 @@ import {
   type RequestContext,
   type TenantDatabase,
   type TenantTx,
+  ALL_KEYS,
+  recordInvalidation,
+  type InvalidationHandler,
 } from '../../kernel/public.js';
 import { requirePermission } from '../iam/public/authorizer.js';
 import { CONFIGURATION_MANIFEST, type ConfigurationTables } from './configuration.manifest.js';
@@ -47,12 +50,14 @@ function validateValue(key: string, value: unknown, level: SettingLevel): void {
  * keyed by organization and property, so one organization's settings never serve another (and every
  * read runs under row-level security). Writes invalidate it at once; other instances expire it by TTL.
  */
-export class ConfigurationService {
+export class ConfigurationService implements InvalidationHandler {
   private readonly cache = new Map<string, { value: ResolvedConfiguration; expires: number }>();
 
   constructor(
     private readonly db: TenantDatabase,
     private readonly cacheTtlMs = 10_000,
+    /** False while the cross-instance invalidation feed is stale: the cache is bypassed. */
+    private readonly cacheUsable: () => boolean = () => true,
   ) {}
 
   // ---------- Resolution ----------
@@ -61,13 +66,14 @@ export class ConfigurationService {
   async resolve(propertyId: string | null): Promise<ResolvedConfiguration> {
     const ctx = currentContext();
     const key = `${ctx.tenant.organizationId}:${propertyId ?? '-'}`;
-    const cached = this.cache.get(key);
+    const usable = this.cacheUsable();
+    const cached = usable ? this.cache.get(key) : undefined;
     if (cached !== undefined && cached.expires > Date.now()) return cached.value;
     const value = await this.db.transaction<ConfigurationTables, ResolvedConfiguration>(
       CONFIGURATION_MANIFEST,
       (tx) => this.resolveIn(tx, propertyId),
     );
-    this.cache.set(key, { value, expires: Date.now() + this.cacheTtlMs });
+    if (usable) this.cache.set(key, { value, expires: Date.now() + this.cacheTtlMs });
     return value;
   }
 
@@ -164,11 +170,16 @@ export class ConfigurationService {
       if (
         propertyId === undefined ||
         propertyId === null ||
+        propertyId === '*' ||
         key === `${organizationId}:${propertyId}` ||
         key === `${organizationId}:-`
       )
         this.cache.delete(key);
     }
+  }
+
+  clear(): void {
+    this.cache.clear();
   }
 
   // ---------- Provisioning: the configuration snapshot (CX-15) ----------
@@ -253,6 +264,7 @@ export class ConfigurationService {
           status: { before: state.status, after: 'active' },
         },
       });
+      await recordInvalidation(tx, 'configuration', propertyId);
       await publishEvent(
         tx,
         PropertyConfigurationActivated,
@@ -368,6 +380,7 @@ export class ConfigurationService {
           reason,
         );
       }
+      await recordInvalidation(tx, 'configuration', ALL_KEYS);
       await publishEvent(tx, OrganizationConfigurationChanged, { setting_key: key });
     });
     this.invalidate(ctx.tenant.organizationId);
@@ -447,6 +460,7 @@ export class ConfigurationService {
         reason,
         effectiveFrom,
       );
+      await recordInvalidation(tx, 'configuration', propertyId);
       await publishEvent(
         tx,
         PropertyConfigurationChanged,

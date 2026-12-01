@@ -21,6 +21,8 @@ import {
   type TenantTx,
   type WriteResult,
   eraseHistory,
+  ALL_KEYS,
+  recordInvalidation,
 } from '../../kernel/public.js';
 import { DataRequestModuleCompleted } from '../security/public/index.js';
 import type { AuthorizationService } from './authorization.service.js';
@@ -34,7 +36,12 @@ import {
   UserSessionsRevoked,
   UserStatusChanged,
 } from './public/events.js';
-import { isAssignablePermission, permissionCatalogue } from './public/permissions.js';
+import {
+  effectiveRolePermissions,
+  isAssignablePermission,
+  ORGANIZATION_ADMINISTRATOR_ROLE,
+  permissionCatalogue,
+} from './public/permissions.js';
 
 type Tx = TenantTx<IamTables>;
 type UserRow = Selectable<IamTables['app.iam_user']>;
@@ -44,7 +51,7 @@ const INVITATION_ISSUER = 'urn:hos:invitation';
 /** Erased principals keep their ID (audit references resolve, E-37) but no identity-provider link. */
 const ERASED_ISSUER = 'urn:hos:erased';
 const SYSTEM_ROLE_NAMESPACE = '2a6b9c8d-7e1f-4a3b-9c5d-6e7f8a9b0c1d';
-export const ORGANIZATION_ADMINISTRATOR = 'organization_administrator';
+export const ORGANIZATION_ADMINISTRATOR = ORGANIZATION_ADMINISTRATOR_ROLE;
 
 export interface UserView {
   readonly id: string;
@@ -236,6 +243,7 @@ export class IamService {
           status: { after: 'active' },
         },
       );
+      await recordInvalidation(tx, 'iam_grants', user.id);
       await publishEvent(tx, RoleAssignmentChanged, {
         assignment_id: assignmentId,
         user_id: user.id,
@@ -324,6 +332,7 @@ export class IamService {
         updated.version,
         { status: { before: current.status, after: status } },
       );
+      await recordInvalidation(tx, 'iam_grants', userId);
       await publishEvent(tx, UserStatusChanged, {
         user_id: userId,
         status,
@@ -363,6 +372,7 @@ export class IamService {
         updated.version,
         { sessions_valid_after: { after: 'now' } },
       );
+      await recordInvalidation(tx, 'iam_grants', userId);
       await publishEvent(tx, UserSessionsRevoked, { user_id: userId });
     });
     this.authorization.invalidate(ctx.tenant.organizationId, userId);
@@ -443,6 +453,7 @@ export class IamService {
           status: { before: user.status, after: 'active' },
         },
       );
+      await recordInvalidation(tx, 'iam_grants', user.id);
       await publishEvent(tx, UserStatusChanged, {
         user_id: user.id,
         status: 'active',
@@ -457,6 +468,123 @@ export class IamService {
    * deactivated, sessions are revoked, and every history version is erased through the allowlisted
    * definer function, leaving tombstones. Completion is reported to P7.
    */
+  /**
+   * Access-request export of one user (closure item B; the P2 exporter). Returns only the subject's
+   * own data: the user record, their role assignments (role code and name, scope, status) and the
+   * recorded versions of their user record. Never other people's identifiers, invitation digests or
+   * internal correlation values. One short read per page.
+   */
+  async exportUserPage(
+    userId: string,
+    cursor: string | null,
+  ): Promise<{ records: Record<string, unknown>[]; next: string | null }> {
+    requirePermission('iam:user:read');
+    const HISTORY_PAGE = 200;
+    return this.db.transaction<
+      IamTables,
+      { records: Record<string, unknown>[]; next: string | null }
+    >(IAM_MANIFEST, async (tx) => {
+      const organizationId = tx.context.tenant.organizationId;
+      if (cursor === null) {
+        const user = await tx.db
+          .selectFrom('app.iam_user')
+          .select([
+            'id',
+            'display_name',
+            'realm',
+            'kind',
+            'status',
+            'idp_issuer',
+            'idp_subject',
+            'created_at',
+            'updated_at',
+          ])
+          .where('organization_id', '=', organizationId)
+          .where('id', '=', userId)
+          .executeTakeFirst();
+        if (user === undefined) return { records: [], next: null };
+        const assignments = await tx.db
+          .selectFrom('app.iam_role_assignment as a')
+          .innerJoin('app.iam_role as r', (join) =>
+            join
+              .onRef('r.organization_id', '=', 'a.organization_id')
+              .onRef('r.id', '=', 'a.role_id'),
+          )
+          .select([
+            'a.id',
+            'r.code',
+            'r.name',
+            'a.scope_property_id',
+            'a.scope_department_id',
+            'a.status',
+            'a.created_at',
+            'a.updated_at',
+          ])
+          .where('a.organization_id', '=', organizationId)
+          .where('a.user_id', '=', userId)
+          .orderBy('a.created_at')
+          .execute();
+        return {
+          records: [
+            {
+              record_type: 'user',
+              id: user.id,
+              display_name: user.display_name,
+              realm: user.realm,
+              kind: user.kind,
+              status: user.status,
+              identity_provider: user.idp_issuer,
+              identity_provider_subject: user.idp_subject,
+              created_at: user.created_at.toISOString(),
+              updated_at: user.updated_at.toISOString(),
+            },
+            ...assignments.map((a) => ({
+              record_type: 'role_assignment',
+              id: a.id,
+              role_code: a.code,
+              role_name: a.name,
+              property_id: a.scope_property_id,
+              department_id: a.scope_department_id,
+              status: a.status,
+              created_at: a.created_at.toISOString(),
+              updated_at: a.updated_at.toISOString(),
+            })),
+          ],
+          next: 'history:0',
+        };
+      }
+      const match = /^history:(\d{1,15})$/.exec(cursor);
+      if (match === null)
+        throw new ValidationError([{ path: 'cursor', message: 'invalid export cursor' }]);
+      const rows = await tx.db
+        .selectFrom('app.iam_user_history')
+        .select(['version', 'recorded_at', 'display_name', 'status', 'realm', 'kind', 'erased_at'])
+        .where('organization_id', '=', organizationId)
+        .where('entity_id', '=', userId)
+        .where('version', '>', Number(match[1]))
+        .orderBy('version')
+        .limit(HISTORY_PAGE)
+        .execute();
+      const last = rows.at(-1);
+      return {
+        records: rows.map((h) => ({
+          record_type: 'user_version',
+          version: Number(h.version),
+          recorded_at: h.recorded_at.toISOString(),
+          display_name: h.display_name,
+          status: h.status,
+          realm: h.realm,
+          kind: h.kind,
+          erased: h.erased_at !== null,
+        })),
+        next:
+          rows.length === HISTORY_PAGE && last !== undefined
+            ? `history:${Number(last.version)}`
+            : null,
+      };
+    });
+  }
+
   async eraseUserForRequest(tx: Tx, requestId: string, userId: string): Promise<void> {
     const organizationId = tx.context.tenant.organizationId;
     const user = await tx.db
@@ -498,6 +626,7 @@ export class IamService {
         status: { before: user.status, after: 'inactive' },
       });
       if (erased < 1) throw new Error('history erasure removed no versions');
+      await recordInvalidation(tx, 'iam_grants', userId);
       await publishEvent(tx, UserStatusChanged, {
         user_id: userId,
         status: 'inactive',
@@ -525,7 +654,7 @@ export class IamService {
         id: r.id,
         code: r.code,
         name: r.name,
-        permissions: r.permissions,
+        permissions: effectiveRolePermissions(r),
         is_system: r.is_system,
         status: r.status,
         version: r.version,
@@ -636,6 +765,7 @@ export class IamService {
         permissions: { before: current.permissions, after: next.permissions },
         status: { before: current.status, after: next.status },
       });
+      await recordInvalidation(tx, 'iam_grants', ALL_KEYS);
       await publishEvent(tx, RoleChanged, { role_id: roleId, version: updated.version });
       return {
         id: updated.id,
@@ -740,6 +870,7 @@ export class IamService {
             status: { after: 'active' },
           },
         );
+        await recordInvalidation(tx, 'iam_grants', input.userId);
         await publishEvent(tx, RoleAssignmentChanged, {
           assignment_id: id,
           user_id: input.userId,
@@ -802,6 +933,7 @@ export class IamService {
         updated.version,
         { status: { before: 'active', after: 'revoked' } },
       );
+      await recordInvalidation(tx, 'iam_grants', updated.user_id);
       await publishEvent(tx, RoleAssignmentChanged, {
         assignment_id: assignmentId,
         user_id: updated.user_id,

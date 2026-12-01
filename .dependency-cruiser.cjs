@@ -70,6 +70,9 @@ module.exports = {
           '^apps/api/src/platform/',
           '^apps/api/src/health/',
           '^apps/api/test/',
+          // The Control Plane keeps its driver use in one infrastructure layer as well.
+          '^apps/control-plane/src/infrastructure/',
+          '^apps/control-plane/test/',
         ],
       },
       to: {

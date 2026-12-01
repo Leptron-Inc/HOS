@@ -14,9 +14,14 @@
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "db:bootstrap": "node dist/kernel/database/migration/cli.js bootstrap",
     "db:migrate": "node dist/kernel/database/migration/cli.js migrate",
-    "db:lint": "node dist/kernel/database/migration/cli.js lint"
+    "db:lint": "node dist/kernel/database/migration/cli.js lint",
+    "start:worker:local": "node --env-file-if-exists=.env dist/main-worker.js"
   },
   "dependencies": {
+    "@aws-sdk/client-cloudwatch-logs": "3.1178.0",
+    "@aws-sdk/client-s3": "3.1178.0",
+    "@aws-sdk/client-secrets-manager": "3.1178.0",
+    "@aws-sdk/client-sqs": "3.1178.0",
     "@hos/shared": "workspace:*",
     "@nestjs/common": "12.6.2",
     "@nestjs/core": "12.6.2",

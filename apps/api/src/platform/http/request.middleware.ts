@@ -56,6 +56,29 @@ export function requestMiddleware(services: PlatformServices) {
         { method: request.method, route },
         seconds,
       );
+      const tracer = services.tracer;
+      if (
+        tracer !== undefined &&
+        (trace.sampled || Math.random() < services.config.tracing.sampleRatio)
+      ) {
+        const endTimeMs = Date.now();
+        tracer.record({
+          traceId: trace.traceId,
+          spanId: trace.spanId,
+          parentSpanId: trace.parentSpanId,
+          name: `${request.method} ${route}`,
+          kind: 'server',
+          startTimeMs: endTimeMs - seconds * 1000,
+          endTimeMs,
+          attributes: {
+            'http.request.method': request.method,
+            'http.route': route,
+            'http.response.status_code': response.statusCode,
+            'hos.request_id': requestId,
+          },
+          error: response.statusCode >= 500,
+        });
+      }
       services.logger.info('http_request', {
         request_id: requestId,
         method: request.method,

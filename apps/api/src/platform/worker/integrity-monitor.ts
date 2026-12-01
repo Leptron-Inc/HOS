@@ -29,6 +29,15 @@ const AUDITED_HISTORIES = [
   'cfg_property_setting_history',
   'int_connector_instance_history',
   'doc_document_history',
+  'inv_room_type_history',
+  'inv_room_history',
+  'inv_rate_plan_history',
+  'crm_guest_history',
+  'res_reservation_history',
+  'fol_folio_history',
+  'pay_payment_history',
+  'pay_refund_history',
+  'hk_task_history',
 ] as const;
 
 const DEFINER_OWNER: readonly [RegExp, string][] = [

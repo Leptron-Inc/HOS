@@ -58,6 +58,12 @@ export {
   type DeadLetterView,
 } from './outbox/dead-letters.js';
 export { defineSubscription, type Subscription } from './outbox/subscriptions.js';
+export {
+  ALL_KEYS,
+  recordInvalidation,
+  type InvalidationCache,
+  type InvalidationHandler,
+} from './cache/invalidation.js';
 export { MetricsRegistry } from './observability/metrics.js';
 export { isUuid, uuidv5, uuidv7 } from './ids.js';
 export {
@@ -72,3 +78,9 @@ export {
   ValidationError,
   VersionConflictError,
 } from './errors.js';
+export {
+  awsClientOptions,
+  awsErrorName,
+  isTransientAwsError,
+  type AwsClientSettings,
+} from './aws/client-options.js';

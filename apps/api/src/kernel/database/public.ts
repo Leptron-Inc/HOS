@@ -23,10 +23,18 @@ export type {
 } from 'kysely';
 export {
   ForbiddenStatementError,
+  lockResource,
   NestedTransactionError,
   TenantDatabase,
   type TenantTx,
 } from './tenant-transaction.js';
+export {
+  freezeBusinessDay,
+  isBusinessDayFreezeValid,
+  lockPostingExclusive,
+  postingGate,
+  releaseBusinessDay,
+} from './posting-gate.js';
 export { TenantLookup, type LookupStatus } from './tenant-lookup.js';
 export {
   isDatabaseError,

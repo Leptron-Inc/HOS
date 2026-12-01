@@ -36,6 +36,12 @@ export class MetricsRegistry {
   private readonly gauges = new Map<string, Map<string, number>>();
   private readonly histograms = new Map<string, Map<string, Histogram>>();
   private readonly help = new Map<string, string>();
+  private readonly collectors: (() => void)[] = [];
+
+  /** Runs before each render: components whose state is read on demand set their gauges here. */
+  addCollector(collect: () => void): void {
+    this.collectors.push(collect);
+  }
 
   describe(name: string, help: string): void {
     this.help.set(name, help.replace(/\n/g, ' '));
@@ -86,6 +92,13 @@ export class MetricsRegistry {
 
   /** Prometheus text exposition format 0.0.4. */
   render(): string {
+    for (const collect of this.collectors) {
+      try {
+        collect();
+      } catch {
+        this.increment('hos_metrics_collector_failures_total');
+      }
+    }
     const lines: string[] = [];
     const header = (name: string, type: string) => {
       const help = this.help.get(name);

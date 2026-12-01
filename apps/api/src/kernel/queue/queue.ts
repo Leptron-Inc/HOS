@@ -19,8 +19,19 @@ export interface QueueMessage {
   readonly enqueuedAt: Date;
 }
 
+export interface SendOptions {
+  /** Deduplication identity (SQS FIFO); defaults to the queue and the event ID. */
+  readonly deduplicationId?: string;
+}
+
 export interface QueueAdapter {
-  send(client: pg.ClientBase, queue: string, group: string, body: unknown): Promise<string>;
+  send(
+    client: pg.ClientBase,
+    queue: string,
+    group: string,
+    body: unknown,
+    options?: SendOptions,
+  ): Promise<string>;
   receive(queue: string, max: number, visibilityMs: number): Promise<QueueMessage[]>;
   delete(message: QueueMessage): Promise<void>;
   /** Makes the message visible again after `delayMs` (retry with backoff). */

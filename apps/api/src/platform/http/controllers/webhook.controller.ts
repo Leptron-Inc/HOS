@@ -130,14 +130,16 @@ export class WebhookController {
       requestId: requestState(request).requestId,
     });
     const result = await runWithContext(context, () =>
-      runWithGrants(new PrincipalGrants(instance.organization_id, WEBHOOK_RECEIVER.id, []), () =>
-        this.services.integration.recordWebhook(
-          instance.connector_instance_id,
-          instance.connector_type,
-          event,
-          raw,
-          String(request.headers['content-type'] ?? 'application/octet-stream'),
-        ),
+      runWithGrants(
+        new PrincipalGrants(instance.organization_id, WEBHOOK_RECEIVER.id, [], { kind: 'machine' }),
+        () =>
+          this.services.integration.recordWebhook(
+            instance.connector_instance_id,
+            instance.connector_type,
+            event,
+            raw,
+            String(request.headers['content-type'] ?? 'application/octet-stream'),
+          ),
       ),
     );
     return { receipt_id: result.receiptId, duplicate: result.duplicate };

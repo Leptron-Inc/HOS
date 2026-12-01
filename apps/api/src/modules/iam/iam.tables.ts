@@ -48,4 +48,16 @@ export interface IamTables {
     accepted_at: Date | null;
     status: 'pending' | 'accepted' | 'revoked';
   };
+  /** Read-only here: written by the kernel history writer; read for access-request exports. */
+  'app.iam_user_history': {
+    organization_id: string;
+    entity_id: string;
+    version: number;
+    recorded_at: Date;
+    display_name: string | null;
+    status: string;
+    realm: string;
+    kind: string;
+    erased_at: Date | null;
+  };
 }

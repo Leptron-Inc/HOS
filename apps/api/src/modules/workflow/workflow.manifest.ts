@@ -52,6 +52,7 @@ export const WORKFLOW_MANIFEST: ModuleManifest = {
         initiated_by: 'internal',
         initiated_realm: 'internal',
         initiated_kind: 'internal',
+        initiated_with_mfa: 'internal',
         last_error: 'internal',
         ...versioned,
       },
@@ -112,6 +113,7 @@ export const WORKFLOW_MANIFEST: ModuleManifest = {
         owner_id: 'internal',
         owner_realm: 'internal',
         owner_kind: 'internal',
+        owner_with_mfa: 'internal',
         ...versioned,
       },
     },
@@ -173,6 +175,7 @@ export interface WorkflowTables {
     initiated_by: string;
     initiated_realm: Realm;
     initiated_kind: Kind;
+    initiated_with_mfa: Generated<boolean>;
     last_error: string | null;
   };
   'app.wf_step_execution': {
@@ -224,5 +227,6 @@ export interface WorkflowTables {
     owner_id: string;
     owner_realm: Realm;
     owner_kind: Kind;
+    owner_with_mfa: Generated<boolean>;
   };
 }

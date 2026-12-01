@@ -127,9 +127,12 @@ export class ConsumerRuntime {
       );
       return this.deadLetter(subscription, message, 'permission_denied');
     }
-    const grants = new PrincipalGrants(envelope.organization_id, identity.id, [
-      { permissions: identity.permissions, propertyId: null, departmentId: null },
-    ]);
+    const grants = new PrincipalGrants(
+      envelope.organization_id,
+      identity.id,
+      [{ permissions: identity.permissions, propertyId: null, departmentId: null }],
+      { kind: 'machine' },
+    );
     try {
       const processed = await runWithContext(context, () =>
         runWithGrants(grants, () =>

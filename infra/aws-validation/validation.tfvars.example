@@ -1,0 +1,8 @@
+# Copy to validation.tfvars (ignored by git). No secrets belong here.
+region                = "eu-west-1"            # the approved region
+expires_on            = "2026-12-01"           # destroy by this date
+alert_email           = "alerts@example.com"   # budget alerts
+budget_limit_usd      = 10
+tester_cidr           = "203.0.113.10/32"      # your public IPv4 /32
+cognito_domain_prefix = "hos-val-example-1234" # globally unique
+enable_pgaudit        = false                  # true only after B-01 approval

@@ -39,6 +39,27 @@ export function isAssignablePermission(code: string): boolean {
   return catalogue.get(code)?.assignable !== false && catalogue.has(code);
 }
 
+/** The system organization-administrator role's code (seeded at provisioning, immutable). */
+export const ORGANIZATION_ADMINISTRATOR_ROLE = 'organization_administrator';
+
+/**
+ * Effective permissions of a role. The system organization-administrator role always means every
+ * assignable permission in the current catalogue, so modules added after an organization was
+ * provisioned are administrable without editing the immutable role. Other roles hold exactly
+ * their stored permissions.
+ */
+export function effectiveRolePermissions(role: {
+  readonly code: string;
+  readonly is_system: boolean;
+  readonly permissions: readonly string[];
+}): string[] {
+  if (role.is_system && role.code === ORGANIZATION_ADMINISTRATOR_ROLE)
+    return permissionCatalogue()
+      .filter((p) => p.assignable !== false)
+      .map((p) => p.code);
+  return [...role.permissions];
+}
+
 export function permissionCatalogue(): readonly PermissionDefinition[] {
   return [...catalogue.values()].sort((a, b) => a.code.localeCompare(b.code));
 }

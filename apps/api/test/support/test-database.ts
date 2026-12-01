@@ -21,6 +21,8 @@ export interface TestDatabaseUrls {
   readonly seclog: string;
   readonly relay: string;
   readonly monitor: string;
+  readonly invalidation: string;
+  readonly seclogReader: string;
 }
 
 export function adminUrlFromEnv(): string {
@@ -60,6 +62,8 @@ export async function createTestDatabase(prefix = 'hos_it'): Promise<TestDatabas
     seclog: urlFor(admin, 'hos_seclog_writer', database),
     relay: urlFor(admin, 'hos_relay', database),
     monitor: urlFor(admin, 'hos_monitor', database),
+    invalidation: urlFor(admin, 'hos_invalidation_reader', database),
+    seclogReader: urlFor(admin, 'hos_seclog_reader', database),
   };
   await applyBootstrap(urls.admin, BOOTSTRAP_DIRECTORY);
   await runMigrations({

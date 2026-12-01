@@ -1,4 +1,5 @@
 import { uuidv5 } from '../../../kernel/public.js';
+import type { AuthAssurance } from './mfa-policy.js';
 
 /**
  * Evaluated permissions of one principal in one organization (CX-07). Built only from HOS-owned
@@ -23,7 +24,14 @@ export class PrincipalGrants {
     readonly organizationId: string,
     readonly actorId: string,
     readonly grants: readonly Grant[],
+    /** Verified authentication assurance (MFA policy, closure item A); null = unknown (fails privileged checks). */
+    readonly assurance: AuthAssurance | null,
   ) {}
+
+  /** The same grants with this request's verified assurance (grants are cached, assurance is per request). */
+  withAssurance(assurance: AuthAssurance): PrincipalGrants {
+    return new PrincipalGrants(this.organizationId, this.actorId, this.grants, assurance);
+  }
 
   get organizationWide(): boolean {
     return this.grants.some((grant) => grant.propertyId === null);

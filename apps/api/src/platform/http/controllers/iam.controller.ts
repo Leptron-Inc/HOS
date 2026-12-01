@@ -238,8 +238,9 @@ export class IdentityController {
       clientCorrelationId: requestState(request).clientCorrelationId,
     });
     return runWithContext(context, () =>
-      runWithGrants(new PrincipalGrants(organizationId, INVITATION_SERVICE.id, []), () =>
-        this.services.iam.acceptInvitation(input.token, credential),
+      runWithGrants(
+        new PrincipalGrants(organizationId, INVITATION_SERVICE.id, [], { kind: 'machine' }),
+        () => this.services.iam.acceptInvitation(input.token, credential),
       ),
     );
   }

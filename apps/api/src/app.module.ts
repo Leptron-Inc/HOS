@@ -1,4 +1,10 @@
-import { Injectable, Module, type DynamicModule, type OnApplicationShutdown } from '@nestjs/common';
+import {
+  Injectable,
+  Module,
+  type DynamicModule,
+  type OnApplicationBootstrap,
+  type OnApplicationShutdown,
+} from '@nestjs/common';
 import { APP_FILTER, APP_INTERCEPTOR, DiscoveryModule } from '@nestjs/core';
 import type { AppConfig } from './config/app-config.js';
 import { ConfigModule } from './config/config.module.js';
@@ -14,17 +20,30 @@ import {
   ConfigurationProvisioningController,
 } from './platform/http/controllers/configuration.controller.js';
 import { SecurityController } from './platform/http/controllers/security.controller.js';
+import { SecurityLogController } from './platform/http/controllers/security-log.controller.js';
 import { IntegrationController } from './platform/http/controllers/integration.controller.js';
 import { WebhookController } from './platform/http/controllers/webhook.controller.js';
 import { DocumentsController } from './platform/http/controllers/documents.controller.js';
+import { InventoryController } from './platform/http/controllers/inventory.controller.js';
+import { GuestsController } from './platform/http/controllers/guests.controller.js';
+import { ReservationsController } from './platform/http/controllers/reservations.controller.js';
+import { FoliosController } from './platform/http/controllers/folios.controller.js';
+import { PaymentsController } from './platform/http/controllers/payments.controller.js';
+import { HousekeepingController } from './platform/http/controllers/housekeeping.controller.js';
+import { ReportsController } from './platform/http/controllers/reports.controller.js';
+import { FrontDeskController } from './platform/http/controllers/frontdesk.controller.js';
 import { ProblemFilter } from './platform/http/problem.filter.js';
 import { RequestPipelineInterceptor } from './platform/http/request-pipeline.interceptor.js';
 import { RouteScopeCheck } from './platform/http/route-scope.check.js';
 import { PlatformServices } from './platform/platform-services.js';
 
 @Injectable()
-class PlatformLifecycle implements OnApplicationShutdown {
+class PlatformLifecycle implements OnApplicationBootstrap, OnApplicationShutdown {
   constructor(private readonly services: PlatformServices) {}
+
+  async onApplicationBootstrap(): Promise<void> {
+    await this.services.start();
+  }
 
   async onApplicationShutdown(): Promise<void> {
     // Flushes pending security-log aggregates and ends every pool.
@@ -54,9 +73,18 @@ export class AppModule {
         ConfigurationController,
         ConfigurationProvisioningController,
         SecurityController,
+        SecurityLogController,
         IntegrationController,
         WebhookController,
         DocumentsController,
+        InventoryController,
+        GuestsController,
+        ReservationsController,
+        FoliosController,
+        PaymentsController,
+        HousekeepingController,
+        ReportsController,
+        FrontDeskController,
       ],
       providers: [
         { provide: PlatformServices, useValue: services },

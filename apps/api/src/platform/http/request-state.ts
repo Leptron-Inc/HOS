@@ -11,6 +11,8 @@ export interface RequestState {
   readonly traceparent: string;
   credential?: VerifiedCredential;
   context?: RequestContext;
+  /** Set by the security-operations gate (closure item D). */
+  securityOps?: { readonly actorId: string; readonly scopes: readonly string[] };
 }
 
 const STATE = Symbol('hos.request-state');

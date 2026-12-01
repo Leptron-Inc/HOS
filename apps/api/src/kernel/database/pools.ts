@@ -19,6 +19,7 @@ export interface PoolOptions {
 }
 
 const INT8_OID = 20;
+const DATE_OID = 1082;
 
 /** bigint columns (versions, counts) as numbers, refusing values beyond 2^53 instead of rounding. */
 function parseInt8(value: string): number {
@@ -31,6 +32,10 @@ function parseInt8(value: string): number {
 const typeParsers = {
   getTypeParser(oid: number, format?: 'text' | 'binary') {
     if (oid === INT8_OID && (format === undefined || format === 'text')) return parseInt8;
+    // Calendar dates (stay dates) stay 'YYYY-MM-DD' strings: a date is not an instant, and parsing
+    // it into a Date would shift it by the process time zone (E-11).
+    if (oid === DATE_OID && (format === undefined || format === 'text'))
+      return (value: string) => value;
     // numeric stays a string (E-06: amounts are never JavaScript numbers).
     return pg.types.getTypeParser(oid, format) as (value: string) => unknown;
   },
